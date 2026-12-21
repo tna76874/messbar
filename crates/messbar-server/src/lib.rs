@@ -1,0 +1,232 @@
+//! HTTP/WebSocket server of the measuring station.
+//!
+//! | Route                     | Purpose                                          |
+//! |---------------------------|--------------------------------------------------|
+//! | `GET  /api/info`          | program name, version, available drivers         |
+//! | `GET  /api/devices?timeout=` | scan for devices                              |
+//! | `GET  /api/status`        | station state                                    |
+//! | `POST /api/connect`       | `{ "id": "…" }`                                  |
+//! | `POST /api/disconnect`    |                                                  |
+//! | `POST /api/start`         | `{ "period": 0.1, "channels": [1, 2] }`          |
+//! | `POST /api/stop`          |                                                  |
+//! | `GET  /api/export.csv?format=de` | current recording as CSV                  |
+//! | `GET  /api/live` (WebSocket) | status + live samples, see [`station::Event`] |
+//!
+//! Everything else is the web UI (embedded or from a directory).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use messbar_core::{AcquisitionConfig, CsvOptions, Registry};
+use serde::Deserialize;
+use serde_json::json;
+
+mod assets;
+pub mod station;
+
+pub use station::Station;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub station: Station,
+}
+
+pub struct Options {
+    pub listen: SocketAddr,
+    /// Serve the web UI from this directory instead of the embedded copy.
+    pub web_dir: Option<PathBuf>,
+}
+
+pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
+    let api = Router::new()
+        .route("/info", get(info))
+        .route("/devices", get(devices))
+        .route("/status", get(status))
+        .route("/connect", post(connect))
+        .route("/disconnect", post(disconnect))
+        .route("/start", post(start))
+        .route("/stop", post(stop))
+        .route("/export.csv", get(export))
+        .route("/live", get(live));
+    Router::new()
+        .nest("/api", api)
+        .fallback_service(assets::service(web_dir))
+        .with_state(state)
+}
+
+/// Bind and serve until Ctrl+C.
+pub async fn serve(registry: Registry, opt: Options) -> anyhow::Result<SocketAddr> {
+    let state = AppState {
+        station: Station::new(registry),
+    };
+    let listener = tokio::net::TcpListener::bind(opt.listen).await?;
+    let addr = listener.local_addr()?;
+    let app = router(state, opt.web_dir);
+    tokio::spawn(async move {
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        if let Err(e) = axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown)
+            .await
+        {
+            tracing::error!("Server beendet: {e}");
+        }
+    });
+    Ok(addr)
+}
+
+// ------------------------------------------------------------------ handlers
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<messbar_core::Error> for ApiError {
+    fn from(e: messbar_core::Error) -> Self {
+        use messbar_core::Error::*;
+        let code = match e {
+            NotFound(_) => StatusCode::NOT_FOUND,
+            Config(_) | Unsupported(_) => StatusCode::BAD_REQUEST,
+            Timeout(..) => StatusCode::GATEWAY_TIMEOUT,
+            _ => StatusCode::BAD_GATEWAY,
+        };
+        ApiError(code, e.to_string())
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+async fn info() -> Json<serde_json::Value> {
+    Json(json!({
+        "name": "Messbar",
+        "version": env!("CARGO_PKG_VERSION"),
+        "mode": "station",
+    }))
+}
+
+#[derive(Deserialize)]
+struct ScanQuery {
+    /// Seconds to listen for wireless devices.
+    timeout: Option<f64>,
+}
+
+async fn devices(State(st): State<AppState>, Query(q): Query<ScanQuery>) -> impl IntoResponse {
+    let secs = q
+        .timeout
+        .filter(|t| t.is_finite())
+        .unwrap_or(3.0)
+        .clamp(0.0, 30.0);
+    let t = Duration::from_secs_f64(secs);
+    Json(st.station.scan(t).await)
+}
+
+async fn status(State(st): State<AppState>) -> impl IntoResponse {
+    Json(st.station.status())
+}
+
+#[derive(Deserialize)]
+struct ConnectBody {
+    id: String,
+}
+
+async fn connect(
+    State(st): State<AppState>,
+    Json(b): Json<ConnectBody>,
+) -> ApiResult<impl IntoResponse> {
+    st.station.connect(b.id).await?;
+    Ok(Json(st.station.status()))
+}
+
+async fn disconnect(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    st.station.disconnect().await?;
+    Ok(Json(st.station.status()))
+}
+
+async fn start(
+    State(st): State<AppState>,
+    Json(cfg): Json<AcquisitionConfig>,
+) -> ApiResult<impl IntoResponse> {
+    st.station.start(cfg).await?;
+    Ok(Json(st.station.status()))
+}
+
+async fn stop(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    st.station.stop().await?;
+    Ok(Json(st.station.status()))
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    format: Option<String>,
+}
+
+async fn export(State(st): State<AppState>, Query(q): Query<ExportQuery>) -> impl IntoResponse {
+    let opt = match q.format.as_deref() {
+        Some("de") => CsvOptions::GERMAN,
+        _ => CsvOptions::INTERNATIONAL,
+    };
+    let mut body = Vec::from("\u{feff}".as_bytes()); // BOM: spreadsheet apps detect UTF-8
+    body.extend(st.station.csv(opt));
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"messung.csv\"",
+            ),
+        ],
+        body,
+    )
+}
+
+async fn live(State(st): State<AppState>, ws: WebSocketUpgrade) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| live_socket(st.station, socket))
+}
+
+async fn live_socket(station: Station, mut socket: WebSocket) {
+    let mut events = station.subscribe();
+    // Initial state: status and everything recorded so far.
+    let hello = [
+        station::Event::Status(Box::new(station.status())),
+        station::Event::Samples {
+            data: station.snapshot(),
+        },
+    ];
+    for e in hello {
+        if send(&mut socket, &e).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Ok(e) => if send(&mut socket, &e).await.is_err() { return },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!("Client zu langsam, {n} Nachrichten übersprungen");
+                }
+                Err(_) => return,
+            },
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                _ => {}
+            },
+        }
+    }
+}
+
+async fn send(socket: &mut WebSocket, e: &station::Event) -> Result<(), axum::Error> {
+    let text = serde_json::to_string(e).unwrap_or_default();
+    socket.send(Message::Text(text.into())).await
+}

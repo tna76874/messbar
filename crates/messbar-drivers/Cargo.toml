@@ -1,0 +1,28 @@
+[package]
+name = "messbar-drivers"
+description = "Gerätetreiber (USB-HID, Bluetooth LE) und Standard-Treiberliste"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[features]
+default = ["usb", "ble"]
+## Kabelgebundene Geräte über USB-HID (hidapi).
+usb = ["dep:hidapi"]
+## Funkgeräte über Bluetooth Low Energy (btleplug).
+ble = ["dep:btleplug", "dep:uuid", "dep:futures"]
+
+[dependencies]
+messbar-core.workspace = true
+messbar-proto.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+hidapi = { version = "2.6", optional = true }
+btleplug = { version = "0.11", optional = true }
+uuid = { version = "1", optional = true }
+futures = { workspace = true, optional = true }

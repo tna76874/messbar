@@ -1,0 +1,11 @@
+# Messbar: access to supported USB measurement interfaces for the logged-in
+# user (and the plugdev group), without administrator rights.
+#
+#   sudo cp 60-messbar.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger
+#
+# Vendor 08f7: sensors with the framed protocol (hidraw) and older
+# interfaces driven by the kernel's ldusb driver (/dev/ldusbN).
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="08f7", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usbmisc", KERNEL=="ldusb*", ATTRS{idVendor}=="08f7", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="08f7", MODE="0660", GROUP="plugdev", TAG+="uaccess"

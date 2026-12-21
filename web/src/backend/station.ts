@@ -1,0 +1,102 @@
+// Backend talking to a measuring station (`messbar serve`, Android app).
+
+import type { Connected, DeviceDescriptor, SampleTuple, StartConfig } from "../types.ts";
+import { type Backend, Emitter } from "./backend.ts";
+
+interface Status {
+  device: (Connected & { descriptor: DeviceDescriptor }) | null;
+  running: boolean;
+  active_channels: number[];
+  period: number | null;
+  last_error: string | null;
+}
+
+type StationEvent =
+  | ({ type: "status" } & Status)
+  | { type: "samples"; data: SampleTuple[] }
+  | { type: "cleared" };
+
+async function api<T>(path: string, body?: unknown): Promise<T> {
+  const r = await fetch(`api/${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error ?? `${r.status} ${r.statusText}`);
+  return j as T;
+}
+
+export async function detectStation(): Promise<boolean> {
+  try {
+    const r = await fetch("api/info", { cache: "no-store" });
+    if (!r.ok) return false;
+    const j = await r.json();
+    return j.mode === "station";
+  } catch {
+    return false;
+  }
+}
+
+export class StationBackend extends Emitter implements Backend {
+  readonly kind = "station" as const;
+  readonly where = location.host;
+  private lastDevice: string | null = null;
+  private lastRunning: boolean | null = null;
+
+  constructor() {
+    super();
+    this.open();
+  }
+
+  private open() {
+    const url = new URL("api/live", location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(url);
+    ws.onmessage = (m) => this.handle(JSON.parse(m.data) as StationEvent);
+    ws.onclose = () => {
+      this.emit({ type: "error", message: "Verbindung zur Station unterbrochen – verbinde neu …" });
+      setTimeout(() => this.open(), 2000);
+    };
+  }
+
+  private handle(e: StationEvent) {
+    switch (e.type) {
+      case "status": {
+        const id = e.device?.descriptor.id ?? null;
+        if (id !== this.lastDevice) {
+          this.lastDevice = id;
+          this.emit({ type: "connected", device: e.device });
+        }
+        if (e.running !== this.lastRunning || e.running) {
+          this.lastRunning = e.running;
+          this.emit({ type: "running", running: e.running, channels: e.active_channels, period: e.period });
+        }
+        if (e.last_error) this.emit({ type: "error", message: e.last_error });
+        break;
+      }
+      case "samples":
+        if (e.data.length) this.emit({ type: "samples", data: e.data });
+        break;
+      case "cleared":
+        this.emit({ type: "cleared" });
+        break;
+    }
+  }
+
+  scan(): Promise<DeviceDescriptor[]> {
+    return api<DeviceDescriptor[]>("devices?timeout=4");
+  }
+  async connect(id: string) {
+    await api("connect", { id });
+  }
+  async disconnect() {
+    await api("disconnect", {});
+  }
+  async start(cfg: StartConfig) {
+    await api("start", cfg);
+  }
+  async stop() {
+    await api("stop", {});
+  }
+}

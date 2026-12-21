@@ -1,0 +1,40 @@
+[package]
+name = "messbar-server"
+description = "Messstation: Geräte ansteuern und die Web-Oberfläche im lokalen Netz bereitstellen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+default-run = "messbar"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "messbar"
+path = "src/main.rs"
+
+[features]
+default = ["usb", "ble"]
+usb = ["messbar-drivers/usb"]
+ble = ["messbar-drivers/ble"]
+## Baut die Web-Oberfläche (web/dist) in das Programm ein: eine Datei läuft überall.
+embed = ["dep:rust-embed", "dep:mime_guess"]
+
+[dependencies]
+messbar-core.workspace = true
+messbar-drivers.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rust-embed = { version = "8", optional = true }
+mime_guess = { version = "2", optional = true }
+open = "5"

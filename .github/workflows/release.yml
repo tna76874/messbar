@@ -1,0 +1,158 @@
+# Builds everything for a release when a tag v* is pushed:
+#   - Linux x86_64 and arm64 (Raspberry Pi, 64 bit): one program with the web UI built in
+#   - Windows x86_64 and arm64: one .exe
+#   - macOS (Apple silicon and Intel)
+#   - Android: APK (signed if the keystore secrets are set), installable with Obtainium
+#   - Static page (GitHub Pages): direct device access from Chrome/Edge/Chromebook
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VERSION: ${{ github.ref_name }}
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli
+      - run: |
+          cargo build -p messbar-wasm --target wasm32-unknown-unknown --profile wasm
+          wasm-bindgen --target web --out-dir web/src/wasm target/wasm32-unknown-unknown/wasm/messbar_wasm.wasm
+          cd web && npm ci --no-audit --no-fund && npm run build && npm run build:pages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: |
+            web/dist
+            web/dist-pages
+
+  desktop:
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x86_64, exe: messbar }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, exe: messbar }
+          - { os: windows-latest, name: windows-x86_64, exe: messbar.exe }
+          - { os: windows-11-arm, name: windows-arm64, exe: messbar.exe }
+          - { os: macos-latest, name: macos-arm64, exe: messbar }
+          - { os: macos-13, name: macos-x86_64, exe: messbar }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev pkg-config
+      - run: cargo build --release -p messbar-server --features embed
+      - name: Package
+        shell: bash
+        run: |
+          d=messbar-${VERSION}-${{ matrix.name }}
+          mkdir -p $d
+          cp target/release/${{ matrix.exe }} $d/
+          cp README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md $d/
+          if [ "${{ runner.os }}" = Linux ]; then cp packaging/linux/* $d/; fi
+          if [ "${{ runner.os }}" = Windows ]; then 7z a $d.zip $d >/dev/null; else tar czf $d.tar.gz $d; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: messbar-*.*z*
+
+  android:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Native library
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 -o android/app/src/main/jniLibs build --release -p messbar-android
+      - name: Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.MESSBAR_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "MESSBAR_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: APK
+        working-directory: android
+        env:
+          MESSBAR_VERSION: ${{ env.VERSION }}
+          MESSBAR_KEYSTORE_PASSWORD: ${{ secrets.MESSBAR_KEYSTORE_PASSWORD }}
+          MESSBAR_KEY_ALIAS: ${{ secrets.MESSBAR_KEY_ALIAS }}
+        run: |
+          gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../messbar-${VERSION}-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: messbar-*-android.apk
+
+  pages:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - run: touch web/dist-pages/.nojekyll
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: web/dist-pages
+          publish_branch: gh-pages
+
+  release:
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/messbar-*

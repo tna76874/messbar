@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Runs `make` in the defined build environment (docker/build.Dockerfile):
+#
+#   ./dmake build         statt  make build
+#   ./dmake android       APK, ohne Android-SDK auf dem Rechner
+#   ./dmake test
+#   ./dmake shell         Shell im Container
+#
+# Works with Docker or Podman (CONTAINER_ENGINE=podman to choose). Caches for
+# cargo, npm and Gradle stay on the host in ~/.cache/messbar-docker.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+dockerfile="$here/docker/build.Dockerfile"
+
+if [ -n "${CONTAINER_ENGINE:-}" ]; then engine="$CONTAINER_ENGINE"
+elif command -v docker >/dev/null 2>&1; then engine=docker
+elif command -v podman >/dev/null 2>&1; then engine=podman
+else
+  echo "Weder docker noch podman gefunden (z. B. sudo apt install podman)." >&2
+  exit 1
+fi
+
+tag="messbar-build:$(sha256sum "$dockerfile" | cut -c1-12)"
+if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
+  echo "→ Baue die Build-Umgebung $tag (einmalig, einige Minuten) …" >&2
+  "$engine" build -t "$tag" -f "$dockerfile" "$here/docker"
+fi
+
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/messbar-docker"
+mkdir -p "$cache"/{cargo,npm,gradle,home}
+
+label=""
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = Enforcing ]; then label=":z"; fi
+
+args=(--rm -i -v "$here:$here$label" -w "$here" -v "$cache:/cache$label" --user "$(id -u):$(id -g)")
+[ -t 0 ] && args+=(-t)
+
+if [ "${1:-}" = shell ]; then
+  exec "$engine" run "${args[@]}" "$tag" bash
+fi
+exec "$engine" run "${args[@]}" "$tag" make "$@"

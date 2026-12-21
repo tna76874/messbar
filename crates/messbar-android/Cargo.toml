@@ -1,0 +1,23 @@
+[package]
+name = "messbar-android"
+description = "JNI-Brücke: betreibt die Messstation in der Android-App"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+name = "messbar"
+crate-type = ["cdylib"]
+
+# Only the Android build has content; on other targets the library is empty.
+[target.'cfg(target_os = "android")'.dependencies]
+messbar-core.workspace = true
+messbar-drivers = { workspace = true }
+messbar-server = { path = "../messbar-server", default-features = false, features = ["embed"] }
+jni = "0.21"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

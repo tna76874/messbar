@@ -1,0 +1,5 @@
+/target
+**/*.rs.bk
+.ai-pod/
+*.csv
+AUFGABEN.md

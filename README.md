@@ -1,0 +1,107 @@
+# Messbar
+
+Offene Messwerterfassung für den naturwissenschaftlichen Unterricht:
+Sensoren und Messinterfaces anschließen, live messen, als Tabelle
+exportieren – am PC, auf dem Raspberry Pi, im Browser und auf dem Tablet.
+
+Messbar ist ein eigenständiges, herstellerunabhängiges Projekt. Ziel ist,
+dass Schulen vorhandene Messgeräte weiter nutzen können, auch wenn es für
+die mitgelieferte Software keine Updates mehr gibt.
+
+| | |
+|---|---|
+| **Messen** | Live-Werte in großen Kacheln · Diagramm je Kanal · Messintervall wählbar · mehrere Kanäle gleichzeitig |
+| **Export** | CSV für Tabellenkalkulation (deutsch: Semikolon/Dezimalkomma, oder international) |
+| **Geräte** | USB und Bluetooth LE, siehe [Kompatibilität](docs/KOMPATIBILITAET.md) · Demo-Gerät ohne Hardware |
+| **Plattformen** | Linux (x86_64, arm64/Raspberry Pi), Windows, macOS, Android 8+, Browser (Chrome/Edge/Chromebook) |
+
+## Drei Wege zum Messen
+
+1. **Messstation** – das Programm `messbar` läuft am Rechner, an dem die
+   Geräte stecken, und öffnet die Oberfläche im Browser. Mit
+   `messbar serve --listen 0.0.0.0:8080` können auch Tablets, Handys oder
+   der Beamer-Rechner im selben Netz zusehen und mitmessen.
+2. **Direkt im Browser** – die statische Seite
+   (<https://tna76874.github.io/messbar/>)
+   verbindet sich über WebHID bzw. Web Bluetooth direkt mit dem Gerät. Nichts
+   installieren; ideal für Chromebooks. Braucht Chrome oder Edge.
+3. **Android-App** – dieselbe Oberfläche, Geräte per USB-OTG-Adapter oder
+   Bluetooth. Die APK liegt bei den
+   [Releases](https://github.com/tna76874/messbar/releases); mit
+   [Obtainium](https://obtainium.imranr.dev/) und der Repo-URL
+   `https://github.com/tna76874/messbar` bleibt die App aktuell.
+
+Alle drei nutzen denselben Protokoll-Code in Rust; die Oberfläche ist für
+alle Wege dieselbe.
+
+## Schnellstart
+
+```sh
+make demo        # ohne Messgerät ausprobieren
+make run         # mit angeschlossenen Geräten
+make list        # Geräte auflisten
+```
+
+Ohne Rust/Node auf dem Rechner: `./dmake build` baut alles in einem Container
+(Docker oder Podman).
+
+### Kommandozeile
+
+```sh
+messbar list
+messbar record gdx-usb:/dev/hidraw3 --period-ms 100 --duration 30 --de -o messung.csv
+messbar --demo serve --listen 0.0.0.0:8080
+```
+
+### Linux: Gerätezugriff
+
+Damit normale Benutzer auf USB-Geräte zugreifen dürfen, einmal die udev-Regel
+installieren und die Geräte neu einstecken:
+
+```sh
+make install-udev
+```
+
+Bluetooth benötigt BlueZ (auf allen gängigen Distributionen vorhanden).
+
+## Aufbau
+
+```
+crates/
+  messbar-proto    Geräteprotokolle, rein (ohne Ein-/Ausgabe), gut testbar
+  messbar-core     Gerätemodell, Treiber-Schnittstelle, Aufzeichnung, CSV, Simulator
+  messbar-drivers  USB-HID, Linux-ldusb, Bluetooth LE, „externe“ Geräte (Android)
+  messbar-server   Programm `messbar`: Messstation (HTTP + WebSocket) und CLI
+  messbar-wasm     Protokoll-Sitzungen für den Browser (WebAssembly)
+  messbar-android  JNI-Brücke für die Android-App
+web/                Oberfläche (TypeScript, ohne Framework)
+android/            Android-App (Kotlin, WebView)
+```
+
+Details: [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md) ·
+neue Geräte anbinden: [docs/TREIBER.md](docs/TREIBER.md) ·
+Protokollnotizen: [docs/PROTOKOLLE.md](docs/PROTOKOLLE.md)
+
+## Entwicklung
+
+```sh
+make test        # Rust (fmt, clippy, Tests) + Oberfläche
+make dev         # Oberfläche mit Live-Neuladen (Station muss laufen)
+make pages       # statische Seite bauen
+make android     # APK (oder ./dmake android)
+```
+
+Releases: Ein Tag `v*` baut über GitHub Actions alle Pakete (Linux,
+Windows, macOS, Android) und veröffentlicht die statische Seite.
+
+## Status
+
+Frühe Entwicklungsphase. Protokolle und Gerätelogik sind anhand offener
+Referenzen umgesetzt und mit simulierten Geräten getestet; Rückmeldungen mit
+echter Hardware sind sehr willkommen (Gerät, Betriebssystem, Ausgabe von
+`RUST_LOG=debug messbar list`).
+
+## Lizenz
+
+MIT oder Apache-2.0, nach Wahl. Hinweise zu Fremdquellen:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Messbar
+Comment=Messwerte erfassen und auswerten
+Exec=messbar serve
+Icon=messbar
+Terminal=false
+Categories=Education;Science;Physics;Chemistry;Biology;

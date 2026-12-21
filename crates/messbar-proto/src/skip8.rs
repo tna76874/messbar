@@ -1,0 +1,227 @@
+//! Fixed 8-byte packet protocol of older USB-only interfaces
+//! (single-channel analog interface, USB thermometer, …).
+//!
+//! # Host → device
+//!
+//! Every command is exactly 8 bytes: `[command, param0 … param6]`.
+//!
+//! # Device → host
+//!
+//! Every input report is 8 bytes. The two top bits of byte 0 select the kind:
+//!
+//! | `b0 & 0xC0` | kind                                                        |
+//! |-------------|-------------------------------------------------------------|
+//! | `0x00`      | measurements: `b0` = count (1–3), `b1` = rolling counter,   |
+//! |             | then up to three signed 16-bit raw values (little-endian)   |
+//! | `0x40`      | command response                                            |
+//! | `0x80`      | response to `INIT`                                          |
+//! | `0xC0`      | notification                                                |
+//!
+//! Response header bits: `0x20` error, `0x10` last packet, `0x08` first
+//! packet, `0x07` number of payload bytes (including the echoed command id
+//! in the first packet).
+
+use crate::{err, DecodeError, Reader};
+
+pub const USB_VID: u16 = 0x08F7;
+/// Single-channel USB thermometer.
+pub const USB_PID_THERMOMETER: u16 = 0x0002;
+/// Single-channel analog sensor interface.
+pub const USB_PID_ANALOG: u16 = 0x0003;
+/// Ultrasonic motion detector (different measurement format, not yet supported).
+pub const USB_PID_MOTION: u16 = 0x0004;
+
+pub const PACKET_LEN: usize = 8;
+
+pub mod cmd {
+    pub const GET_STATUS: u8 = 0x10;
+    pub const READ_LOCAL_NV_MEM: u8 = 0x17;
+    pub const START_MEASUREMENTS: u8 = 0x18;
+    pub const STOP_MEASUREMENTS: u8 = 0x19;
+    pub const INIT: u8 = 0x1A;
+    pub const SET_MEASUREMENT_PERIOD: u8 = 0x1B;
+    pub const GET_MEASUREMENT_PERIOD: u8 = 0x1C;
+    pub const SET_LED_STATE: u8 = 0x1D;
+    pub const GET_SERIAL_NUMBER: u8 = 0x20;
+    pub const READ_REMOTE_NV_MEM: u8 = 0x27;
+    pub const GET_SENSOR_ID: u8 = 0x28;
+    pub const SET_ANALOG_INPUT_CHANNEL: u8 = 0x29;
+    pub const GET_ANALOG_INPUT_CHANNEL: u8 = 0x2A;
+}
+
+/// Analog input selection of the analog interface.
+pub mod input {
+    /// ±10 V input.
+    pub const VIN: u8 = 1;
+    /// 0–5 V input (used by most analog sensors).
+    pub const VIN_LOW: u8 = 2;
+}
+
+const KIND_MASK: u8 = 0xC0;
+const KIND_MEAS: u8 = 0x00;
+const KIND_RESP: u8 = 0x40;
+const KIND_INIT_RESP: u8 = 0x80;
+const RESP_ERROR: u8 = 0x20;
+const RESP_FIRST: u8 = 0x08;
+const RESP_NUMBYTES: u8 = 0x07;
+
+/// Measurement tick of the analog interface.
+pub const TICK_ANALOG_S: f64 = 0.001;
+/// Measurement tick of the thermometer.
+pub const TICK_THERMOMETER_S: f64 = 0.000128;
+/// Minimum period of the analog interface.
+pub const MIN_PERIOD_ANALOG_S: f64 = 0.005;
+/// Minimum period of the thermometer (≈ 0.5 s, multiple of its tick).
+pub const MIN_PERIOD_THERMOMETER_S: f64 = 0.499_968;
+
+/// Build an 8-byte command packet.
+pub fn encode_command(command: u8, params: &[u8]) -> [u8; PACKET_LEN] {
+    assert!(params.len() < PACKET_LEN, "too many parameters");
+    let mut p = [0u8; PACKET_LEN];
+    p[0] = command;
+    p[1..1 + params.len()].copy_from_slice(params);
+    p
+}
+
+/// `SET_MEASUREMENT_PERIOD` with the period given in device ticks.
+pub fn set_period(period_s: f64, tick_s: f64) -> [u8; PACKET_LEN] {
+    let ticks = (period_s / tick_s).round().clamp(1.0, u32::MAX as f64) as u32;
+    encode_command(cmd::SET_MEASUREMENT_PERIOD, &ticks.to_le_bytes())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Incoming {
+    /// Raw ADC values in sampling order.
+    Measurement(Vec<i16>),
+    /// First (or only) packet of a command response.
+    Response {
+        command: u8,
+        error: bool,
+        payload: Vec<u8>,
+    },
+    /// Continuation packet of a multi-packet response.
+    Continuation {
+        payload: Vec<u8>,
+    },
+    Notification(Vec<u8>),
+}
+
+pub fn decode(packet: &[u8]) -> Result<Incoming, DecodeError> {
+    if packet.len() < PACKET_LEN {
+        return err(format!("Paket zu kurz ({} Bytes)", packet.len()));
+    }
+    let r = Reader(packet);
+    let h = packet[0];
+    match h & KIND_MASK {
+        KIND_MEAS => {
+            let n = (h as usize).min(3);
+            let mut v = Vec::with_capacity(n);
+            for i in 0..n {
+                v.push(r.i16(2 + 2 * i)?);
+            }
+            Ok(Incoming::Measurement(v))
+        }
+        KIND_RESP | KIND_INIT_RESP => {
+            let n = ((h & RESP_NUMBYTES) as usize).min(PACKET_LEN - 1);
+            if h & RESP_FIRST != 0 {
+                let payload = if n > 1 {
+                    packet[2..1 + n].to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(Incoming::Response {
+                    command: packet[1],
+                    error: h & RESP_ERROR != 0,
+                    payload,
+                })
+            } else {
+                Ok(Incoming::Continuation {
+                    payload: packet[1..1 + n].to_vec(),
+                })
+            }
+        }
+        _ => Ok(Incoming::Notification(packet.to_vec())),
+    }
+}
+
+/// Firmware version from a `GET_STATUS` response payload (BCD encoded).
+pub fn parse_status_version(payload: &[u8]) -> Result<String, DecodeError> {
+    let r = Reader(payload);
+    // BCD digits print correctly when formatted as hex.
+    Ok(format!("{:x}.{:02x}", r.u8(2)?, r.u8(1)?))
+}
+
+/// Thermometer: raw value to °C.
+pub fn thermometer_celsius(raw: i16) -> f64 {
+    raw as f64 * 0.0078125
+}
+
+/// Analog interface: raw value to volts for the selected input.
+pub fn analog_volts(raw: i16, input: u8) -> f64 {
+    if input == input::VIN {
+        raw as f64 * (10.0 / 32768.0)
+    } else {
+        raw as f64 * (2.5 / 32768.0) + 2.5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_period_in_ticks() {
+        let p = set_period(0.1, TICK_ANALOG_S);
+        assert_eq!(p, [cmd::SET_MEASUREMENT_PERIOD, 100, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn decodes_measurements() {
+        let p = [2, 7, 0x00, 0x0b, 0xff, 0xff, 0, 0];
+        assert_eq!(decode(&p).unwrap(), Incoming::Measurement(vec![0x0b00, -1]));
+        assert!((thermometer_celsius(0x0b00) - 22.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn decodes_responses() {
+        // default response: first+last, 2 bytes (cmd id + status)
+        let p = [0x40 | 0x10 | 0x08 | 2, cmd::INIT, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            decode(&p).unwrap(),
+            Incoming::Response {
+                command: cmd::INIT,
+                error: false,
+                payload: vec![0]
+            }
+        );
+        let e = [
+            0x40 | 0x20 | 0x10 | 0x08 | 2,
+            cmd::START_MEASUREMENTS,
+            0x31,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        assert!(matches!(
+            decode(&e).unwrap(),
+            Incoming::Response { error: true, .. }
+        ));
+    }
+
+    #[test]
+    fn status_version_is_bcd() {
+        assert_eq!(
+            parse_status_version(&[0, 0x21, 0x01, 0, 0]).unwrap(),
+            "1.21"
+        );
+    }
+
+    #[test]
+    fn voltage_conversion() {
+        assert!((analog_volts(0, input::VIN_LOW) - 2.5).abs() < 1e-12);
+        assert!((analog_volts(-32768, input::VIN_LOW)).abs() < 1e-12);
+        assert!((analog_volts(16384, input::VIN) - 5.0).abs() < 1e-12);
+    }
+}
