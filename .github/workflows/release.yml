@@ -54,7 +54,8 @@ jobs:
           - { os: windows-latest, name: windows-x86_64, exe: messbar.exe }
           - { os: windows-11-arm, name: windows-arm64, exe: messbar.exe }
           - { os: macos-latest, name: macos-arm64, exe: messbar }
-          - { os: macos-13, name: macos-x86_64, exe: messbar }
+          # No more Intel runners on GitHub: cross-compile on Apple silicon.
+          - { os: macos-latest, name: macos-x86_64, exe: messbar, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -63,17 +64,27 @@ jobs:
           name: web
           path: web
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
       - name: System libraries (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev pkg-config
-      - run: cargo build --release -p messbar-server --features embed
+      - name: Build
+        shell: bash
+        run: cargo build --release -p messbar-server --features embed ${TARGET:+--target "$TARGET"}
+        env:
+          TARGET: ${{ matrix.target }}
       - name: Package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           d=messbar-${VERSION}-${{ matrix.name }}
           mkdir -p $d
-          cp target/release/${{ matrix.exe }} $d/
+          cp target/${TARGET:+$TARGET/}release/${{ matrix.exe }} $d/
           cp README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md $d/
           if [ "${{ runner.os }}" = Linux ]; then cp packaging/linux/* $d/; fi
           if [ "${{ runner.os }}" = Windows ]; then 7z a $d.zip $d >/dev/null; else tar czf $d.tar.gz $d; fi
