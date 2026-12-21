@@ -1,7 +1,7 @@
 # Builds everything for a release when a tag v* is pushed:
 #   - Linux x86_64 and arm64 (Raspberry Pi, 64 bit): one program with the web UI built in
 #   - Windows x86_64 and arm64: one .exe
-#   - macOS (Apple silicon and Intel)
+#   - macOS (Apple silicon and Intel): disabled for now, see the desktop matrix
 #   - Android: signed APK (secrets from `make keystore`), installable with Obtainium
 #   - Static page (GitHub Pages): direct device access from Chrome/Edge/Chromebook
 
@@ -53,9 +53,10 @@ jobs:
           - { os: ubuntu-24.04-arm, name: linux-arm64, exe: messbar }
           - { os: windows-latest, name: windows-x86_64, exe: messbar.exe }
           - { os: windows-11-arm, name: windows-arm64, exe: messbar.exe }
-          - { os: macos-latest, name: macos-arm64, exe: messbar }
+          # macOS disabled for now: the jobs never got a runner.
+          # - { os: macos-latest, name: macos-arm64, exe: messbar }
           # No more Intel runners on GitHub: cross-compile on Apple silicon.
-          - { os: macos-latest, name: macos-x86_64, exe: messbar, target: x86_64-apple-darwin }
+          # - { os: macos-latest, name: macos-x86_64, exe: messbar, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
