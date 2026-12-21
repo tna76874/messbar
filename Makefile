@@ -140,11 +140,17 @@ pi: $(WEB_STAMP) ## Paket für Raspberry Pi (64 bit, braucht aarch64-Cross-Compi
 
 .PHONY: android
 android: $(WEB_STAMP) ## Android-APK bauen (braucht ANDROID_HOME, NDK, cargo-ndk, gradle)
+	@test -n "$${ANDROID_HOME:-}" || { printf "$(R)Fehler:$(N) ANDROID_HOME ist nicht gesetzt (Android-SDK).\n" >&2; exit 1; }
 	$(call need,cargo-ndk,Installieren: cargo install cargo-ndk)
 	$(call need,gradle,Gradle 8.11+ installieren oder ./dmake android verwenden.)
 	cargo ndk $(foreach a,$(ANDROID_ABIS),-t $(a)) -P 26 -o android/app/src/main/jniLibs build --release -p messbar-android
 	cd android && MESSBAR_VERSION=$(VERSION) gradle --no-daemon assembleRelease
-	@printf "$(G)✓ APK:$(N) android/app/build/outputs/apk/release/\n"
+	@printf "$(G)✓ APK:$(N) android/app/build/outputs/apk/release/app-release.apk\n"
+	@test -n "$${MESSBAR_KEYSTORE:-}" || printf "$(Y)Hinweis:$(N) ohne MESSBAR_KEYSTORE mit dem Debug-Schlüssel signiert (nicht über Releases aktualisierbar).\n"
+
+.PHONY: keystore
+keystore: ## Android-Signierschlüssel einmalig erzeugen (für GitHub-Secrets)
+	packaging/android/make-keystore.sh $(KEYSTORE_OUT)
 
 .PHONY: install-udev
 install-udev: ## Linux: Gerätezugriff ohne Admin-Rechte erlauben (fragt nach dem Passwort)

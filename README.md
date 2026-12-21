@@ -89,10 +89,26 @@ make test        # Rust (fmt, clippy, Tests) + Oberfläche
 make dev         # Oberfläche mit Live-Neuladen (Station muss laufen)
 make pages       # statische Seite bauen
 make android     # APK (oder ./dmake android)
+make keystore    # einmalig: Signierschlüssel für Releases (oder ./dmake keystore)
 ```
 
 Releases: Ein Tag `v*` baut über GitHub Actions alle Pakete (Linux,
 Windows, macOS, Android) und veröffentlicht die statische Seite.
+
+## Android
+
+Release-APKs müssen immer mit demselben Schlüssel signiert sein, sonst lässt
+sich die installierte App (auch über Obtainium) nicht aktualisieren. Einmalig:
+
+```sh
+make keystore    # oder ./dmake keystore (ohne JDK auf dem Rechner)
+```
+
+Das legt `~/.config/messbar/messbar-release.jks` samt Passwortdatei an und
+zeigt die vier GitHub-Secrets (`ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`)
+mit fertigen `gh secret set`-Befehlen. Schlüssel und Passwort gut sichern.
+Ohne die Secrets bricht der Android-Teil des Releases ab.
 
 ## Status
 

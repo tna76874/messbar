@@ -2,7 +2,7 @@
 #   - Linux x86_64 and arm64 (Raspberry Pi, 64 bit): one program with the web UI built in
 #   - Windows x86_64 and arm64: one .exe
 #   - macOS (Apple silicon and Intel)
-#   - Android: APK (signed if the keystore secrets are set), installable with Obtainium
+#   - Android: signed APK (secrets from `make keystore`), installable with Obtainium
 #   - Static page (GitHub Pages): direct device access from Chrome/Edge/Chromebook
 
 name: Release
@@ -107,20 +107,23 @@ jobs:
           gradle-version: "8.11.1"
       - name: Native library
         run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 -o android/app/src/main/jniLibs build --release -p messbar-android
-      - name: Keystore
+      - name: Signing key
         env:
-          KEYSTORE_B64: ${{ secrets.MESSBAR_KEYSTORE_B64 }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "MESSBAR_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 fehlt (siehe README, Abschnitt Android; Schlüssel mit 'make keystore' erzeugen)."
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "MESSBAR_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: APK
         working-directory: android
         env:
           MESSBAR_VERSION: ${{ env.VERSION }}
-          MESSBAR_KEYSTORE_PASSWORD: ${{ secrets.MESSBAR_KEYSTORE_PASSWORD }}
-          MESSBAR_KEY_ALIAS: ${{ secrets.MESSBAR_KEY_ALIAS }}
+          MESSBAR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MESSBAR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MESSBAR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle --no-daemon assembleRelease
           cp app/build/outputs/apk/release/app-release.apk ../messbar-${VERSION}-android.apk

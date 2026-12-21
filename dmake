@@ -3,6 +3,7 @@
 #
 #   ./dmake build         statt  make build
 #   ./dmake android       APK, ohne Android-SDK auf dem Rechner
+#   ./dmake keystore      Signierschlüssel für die App erzeugen (landet in ~/.config/messbar)
 #   ./dmake test
 #   ./dmake shell         Shell im Container
 #
@@ -35,6 +36,23 @@ if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = Enfo
 
 args=(--rm -i -v "$here:$here$label" -w "$here" -v "$cache:/cache$label" --user "$(id -u):$(id -g)")
 [ -t 0 ] && args+=(-t)
+
+# Release signing for `./dmake android` (see `make keystore`).
+ro=":ro"; [ -n "$label" ] && ro=":ro,z"
+if [ -n "${MESSBAR_KEYSTORE:-}" ]; then
+  args+=(-v "$MESSBAR_KEYSTORE:/keystore/release.jks$ro" -e MESSBAR_KEYSTORE=/keystore/release.jks)
+  for v in MESSBAR_KEYSTORE_PASSWORD MESSBAR_KEY_ALIAS MESSBAR_KEY_PASSWORD; do
+    if [ -n "${!v:-}" ]; then args+=(-e "$v"); fi
+  done
+fi
+
+# `./dmake keystore`: the key goes to ~/.config/messbar on the host, not into
+# the container's home in the cache folder.
+if [[ " $* " == *" keystore "* ]]; then
+  keydir="$HOME/.config/messbar"
+  mkdir -p "$keydir" && chmod 700 "$keydir"
+  args+=(-v "$keydir:$keydir$label" -e "KEYSTORE_OUT=$keydir/messbar-release.jks")
+fi
 
 if [ "${1:-}" = shell ]; then
   exec "$engine" run "${args[@]}" "$tag" bash
