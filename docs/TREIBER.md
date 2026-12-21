@@ -44,6 +44,10 @@ sind, lassen sich so ergänzen, ohne Oberfläche oder Station anzufassen.
 ## Checkliste
 
 - [ ] Protokoll-Tests mit realen Bytefolgen
+- [ ] Tests der Gerätelogik gegen ein simuliertes Gerät auf einem
+      `PacketLink` im Speicher: Handshake, Befehle mit Parametern,
+      Umrechnung, abgelehnte und unbeantwortete Befehle
+      (Beispiel: `messbar-drivers/src/skip8.rs`, Modul `tests`)
 - [ ] Ende-zu-Ende-Test mit `ExternalDriver` und simuliertem Gerät
       (Beispiel: `messbar-drivers/src/lib.rs`)
 - [ ] Link in `open` mit `trace::wrap` umhüllt (Diagnose-Aufzeichnung)
