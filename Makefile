@@ -158,6 +158,50 @@ install-udev: ## Linux: Gerätezugriff ohne Admin-Rechte erlauben (fragt nach de
 	sudo udevadm control --reload && sudo udevadm trigger
 	@printf "$(G)✓ udev-Regel installiert.$(N) Geräte einmal aus- und wieder einstecken.\n"
 
+# ---- Veröffentlichen ------------------------------------------------------
+.PHONY: push
+push: ## Nur den aktuellen Branch pushen (ohne Tag, kein Release) – CI prüft auf GitHub
+	git push -u origin HEAD
+	@printf "$(G)✓ Gepusht.$(N) Tests laufen auf https://github.com/tna76874/messbar/actions\n"
+
+.PHONY: bump
+bump: ## Version erhöhen, committen, taggen: make bump [BUMP=patch|minor|major]
+	@test -z "$$(git status --porcelain --untracked-files=no)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
+	@last=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0); \
+	set -- $$(echo "$${last#v}" | tr '.-' '  '); ma=$${1:-0}; mi=$${2:-0}; pa=$${3:-0}; \
+	case "$(BUMP)" in \
+	  major) ma=$$((ma+1)); mi=0; pa=0;; \
+	  minor) mi=$$((mi+1)); pa=0;; \
+	  patch|"") pa=$$((pa+1));; \
+	  *) printf "$(R)Fehler:$(N) BUMP=patch, minor oder major.\n" >&2; exit 1;; \
+	esac; \
+	new="$$ma.$$mi.$$pa"; \
+	sed -i "0,/^version = \".*\"/s//version = \"$$new\"/" Cargo.toml; \
+	(cd web && npm version "$$new" --no-git-tag-version --allow-same-version >/dev/null); \
+	awk -v v="$$new" '/^name = "messbar/{f=1} f && /^version = /{$$0="version = \"" v "\""; f=0} {print}' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock; \
+	git add Cargo.toml Cargo.lock web/package.json web/package-lock.json; \
+	git commit -q -m "Version v$$new"; \
+	git tag -a "v$$new" -m "Messbar v$$new"; \
+	printf "$(G)✓ $$last → v$$new$(N) (Commit und Tag lokal). Veröffentlichen: $(B)make release$(N)\n"
+
+.PHONY: release
+release: ## Branch und Release-Tag pushen (Standard: Tag des letzten bump) – baut alles auf GitHub
+	@tag="$(TAG)"; [ -n "$$tag" ] || tag=$$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || true); \
+	case "$$tag" in v[0-9]*) ;; *) printf "$(R)Fehler:$(N) Kein Versions-Tag auf HEAD: erst $(B)make bump$(N) oder TAG=v1.2.3 angeben.\n" >&2; exit 1;; esac; \
+	git rev-parse -q --verify "refs/tags/$$tag" >/dev/null || git tag -a "$$tag" -m "Messbar $$tag"; \
+	git push origin HEAD && git push origin "$$tag" && \
+	printf "$(G)✓ Tag $$tag gepusht.$(N) Die Pipeline baut jetzt alle Pakete und die statische Seite:\n  https://github.com/tna76874/messbar/actions\n"
+
+.PHONY: retag
+retag: ## Bestehenden Tag auf den aktuellen Commit setzen und neu pushen (Standard: letzter Tag, sonst TAG=v1.2.3)
+	@test -z "$$(git status --porcelain --untracked-files=no)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
+	@tag="$(TAG)"; [ -n "$$tag" ] || tag=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true); \
+	case "$$tag" in v[0-9]*) ;; *) printf "$(R)Fehler:$(N) Kein Versions-Tag gefunden: TAG=v1.2.3 angeben.\n" >&2; exit 1;; esac; \
+	old=$$(git rev-parse --short "$$tag^{commit}" 2>/dev/null || echo neu); \
+	git tag -f -a "$$tag" -m "Messbar $$tag" >/dev/null && \
+	git push origin HEAD && git push --force origin "refs/tags/$$tag" && \
+	printf "$(G)✓ $$tag: $$old → $$(git rev-parse --short HEAD), neu gepusht.$(N) Die Pipeline baut das Release neu.\n"
+
 .PHONY: clean
 clean: ## Build-Ergebnisse löschen
 	cargo clean

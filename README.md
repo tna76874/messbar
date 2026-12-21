@@ -95,6 +95,13 @@ make keystore    # einmalig: Signierschlüssel für Releases (oder ./dmake keyst
 Releases: Ein Tag `v*` baut über GitHub Actions alle Pakete (Linux,
 Windows, macOS, Android) und veröffentlicht die statische Seite.
 
+```sh
+make push                 # nur den Branch pushen, CI prüft
+make bump [BUMP=minor]    # Version erhöhen, Commit und Tag lokal
+make release              # Branch und Tag pushen → Release wird gebaut
+make retag                # Tag auf den aktuellen Commit setzen, neu bauen
+```
+
 ## Android
 
 Release-APKs müssen immer mit demselben Schlüssel signiert sein, sonst lässt
