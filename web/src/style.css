@@ -70,3 +70,7 @@ canvas { width: 100%; height: 260px; display: block; }
 .empty { color: var(--fg-muted); text-align: center; padding: 3rem 0; }
 #toasts { position: fixed; bottom: 1rem; right: 1rem; display: flex; flex-direction: column; gap: 0.5rem; }
 .toast { background: var(--fg); color: var(--bg); padding: 0.7rem 1rem; border-radius: 8px; max-width: 420px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.3); }
+
+.diag summary { cursor: pointer; font-size: 1rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-muted); font-weight: 600; }
+.diag .rec { color: #d1495b; text-transform: none; letter-spacing: 0; }
+.diag .check { display: flex; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }

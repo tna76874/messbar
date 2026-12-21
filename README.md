@@ -64,6 +64,20 @@ make install-udev
 
 Bluetooth benötigt BlueZ (auf allen gängigen Distributionen vorhanden).
 
+### Wenn ein Gerät nicht funktioniert
+
+Eine Diagnose-Aufzeichnung hilft, den Fehler ohne das Gerät zu finden. Sie
+enthält nur die Daten zwischen Programm und Gerät sowie Fehlermeldungen.
+
+* **Oberfläche** (Station, Android-App, Browser): unten links *Diagnose* →
+  *Rohdaten aufzeichnen* einschalten, **dann** verbinden und den Fehler
+  nachstellen, anschließend *Diagnose speichern*.
+* **Kommandozeile:** `--trace` vor den Befehl setzen, z. B.
+  `messbar --trace diagnose.txt record <gerät> --duration 10`.
+
+Die Datei (`messbar-diagnose-….txt`) zusammen mit einer kurzen Beschreibung
+in einem Issue anhängen.
+
 ## Aufbau
 
 ```

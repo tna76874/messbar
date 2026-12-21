@@ -141,12 +141,19 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_start(
     if let Some(p) = PORT.get() {
         return *p as jint;
     }
-    let _ = tracing_subscriber::fmt()
-        .with_writer(|| logcat::Logcat)
-        .with_ansi(false)
-        .without_time()
-        .with_env_filter("info")
-        .try_init();
+    {
+        use tracing_subscriber::prelude::*;
+        let _ = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(|| logcat::Logcat)
+                    .with_ansi(false)
+                    .without_time()
+                    .with_filter(tracing_subscriber::EnvFilter::new("info")),
+            )
+            .with(messbar_server::TraceLayer)
+            .try_init();
+    }
 
     // Cache the VM and the bridge class here: FindClass from a native thread
     // would not see the app's classes.

@@ -7,6 +7,8 @@
 //!        │  messbar_core::{Registry, Driver, Device}
 //!  driver logic      gdx.rs, skip8.rs      (command sequencing, channels)
 //!        │  link::PacketLink
+//!  diagnostics       trace.rs              (optional raw byte recording)
+//!        │
 //!  transports        hid.rs, ble.rs        (bytes in, bytes out)
 //!        │
 //!  codecs            messbar-proto        (pure encode/decode)
@@ -20,6 +22,7 @@ pub mod external;
 pub mod gdx;
 pub mod link;
 pub mod skip8;
+pub mod trace;
 
 #[cfg(feature = "ble")]
 pub mod ble;
@@ -139,6 +142,8 @@ mod tests {
 
     #[tokio::test]
     async fn framed_protocol_round_trip() {
+        // The only test that records: the recording is process-wide.
+        super::trace::start(None).unwrap();
         let fake = Arc::new(FakeSensor {
             driver: Mutex::new(Weak::new()),
         });
@@ -161,6 +166,24 @@ mod tests {
         assert!((b.time - 0.1).abs() < 1e-9);
         dev.stop().await.unwrap();
         assert!(rx.recv().await.is_none());
+
+        super::trace::stop();
+        let text = super::trace::text();
+        assert!(text.contains("# Gerät ext:7 (Probe"), "{text}");
+        let entries = super::trace::parse(&text).unwrap();
+        use super::trace::Direction::{FromDevice, ToDevice};
+        // Commands in the order sent: the handshake starts with INIT, then
+        // asks for the device info. Every command is answered.
+        let sent: Vec<u8> = entries
+            .iter()
+            .filter(|e| e.dir == ToDevice && e.bytes.len() >= 5 && e.bytes[0] == 0x58)
+            .map(|e| e.bytes[4])
+            .collect();
+        assert_eq!(sent[0], cmd::INIT, "{text}");
+        assert!(sent.contains(&cmd::GET_INFO), "{text}");
+        assert!(entries
+            .iter()
+            .any(|e| e.dir == FromDevice && e.bytes[0] == 0x4e));
         dev.close().await.unwrap();
     }
 }

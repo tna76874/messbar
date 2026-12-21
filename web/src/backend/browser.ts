@@ -5,6 +5,7 @@
 import type { Connected, SampleTuple, StartConfig } from "../types.ts";
 import { type Backend, Emitter } from "./backend.ts";
 import { DemoDevice } from "./demo.ts";
+import { Trace } from "../trace.ts";
 
 const VID = 0x08f7;
 const USB_KINDS: Record<number, string> = {
@@ -64,6 +65,17 @@ export class BrowserBackend extends Emitter implements Backend {
   private writing: Promise<void> = Promise.resolve();
   private timer?: number;
   private opened?: { resolve: () => void; reject: (e: Error) => void };
+  private trace = new Trace();
+
+  async setTrace(on: boolean) {
+    if (on && !this.trace.active) this.trace.start(__APP_VERSION__);
+    if (!on) this.trace.stop();
+    this.emit({ type: "trace", active: this.trace.active });
+  }
+
+  traceText() {
+    return this.trace.text();
+  }
 
   /** `target`: "usb", "bluetooth" or "demo" – opens the browser's device picker. */
   async connect(target: string) {
@@ -80,6 +92,9 @@ export class BrowserBackend extends Emitter implements Backend {
       });
       if (!dev) throw new Error("Kein Gerät ausgewählt");
       const kind = USB_KINDS[dev.productId];
+      this.trace.note(
+        `Gerät USB ${dev.vendorId.toString(16).padStart(4, "0")}:${dev.productId.toString(16).padStart(4, "0")} (${dev.productName}), Protokoll ${kind ?? "unbekannt"}`,
+      );
       if (!kind) throw new Error("Dieses Gerät wird nicht unterstützt");
       if (!dev.opened) await dev.open();
       this.session = new Session(kind);
@@ -95,6 +110,7 @@ export class BrowserBackend extends Emitter implements Backend {
         filters: [{ namePrefix: BLE_NAME_PREFIX }],
         optionalServices: [BLE_SERVICE],
       });
+      this.trace.note(`Gerät Bluetooth ${dev.name ?? "ohne Namen"}, Protokoll gdx-ble`);
       const server = await dev.gatt!.connect();
       const service = await server.getPrimaryService(BLE_SERVICE);
       const cmd = await service.getCharacteristic(BLE_COMMAND);
@@ -107,6 +123,7 @@ export class BrowserBackend extends Emitter implements Backend {
       await resp.startNotifications();
       dev.addEventListener("gattserverdisconnected", () => {
         if (this.link) {
+          this.trace.note("Bluetooth-Verbindung getrennt");
           this.emit({ type: "error", message: "Bluetooth-Verbindung getrennt" });
           this.reset();
         }
@@ -130,6 +147,7 @@ export class BrowserBackend extends Emitter implements Backend {
 
   private receive(bytes: Uint8Array) {
     if (!this.session) return;
+    this.trace.chunk("<", bytes);
     this.handle(this.session.receive(bytes));
     this.flush();
   }
@@ -141,9 +159,13 @@ export class BrowserBackend extends Emitter implements Backend {
     s.set_now(performance.now());
     for (let out = s.take_output(); out; out = s.take_output()) {
       const data = new Uint8Array(out); // copy out of wasm memory
+      this.trace.chunk(">", data);
       this.writing = this.writing
         .then(() => link.write(data))
-        .catch((e) => this.emit({ type: "error", message: `Schreiben fehlgeschlagen: ${e}` }));
+        .catch((e) => {
+          this.trace.note(`Senden fehlgeschlagen: ${e}`);
+          this.emit({ type: "error", message: `Schreiben fehlgeschlagen: ${e}` });
+        });
     }
   }
 
@@ -167,6 +189,7 @@ export class BrowserBackend extends Emitter implements Backend {
           this.emit({ type: "samples", data: e.data });
           break;
         case "error":
+          this.trace.note(`Fehler: ${e.message}`);
           if (this.opened) {
             this.opened.reject(new Error(e.message));
             this.opened = undefined;
@@ -197,6 +220,7 @@ export class BrowserBackend extends Emitter implements Backend {
       this.session?.stop();
       this.flush();
       await this.writing;
+      this.trace.note("Verbindung wird geschlossen");
       await this.link.close();
     } finally {
       this.reset();

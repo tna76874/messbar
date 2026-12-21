@@ -11,6 +11,10 @@ export interface Backend {
   disconnect(): Promise<void>;
   start(cfg: StartConfig): Promise<void>;
   stop(): Promise<void>;
+  /** Start or end the diagnostic recording of the raw device traffic. */
+  setTrace(on: boolean): Promise<void>;
+  /** Browser: the recording. Station: not set, it serves `api/trace` itself. */
+  traceText?(): string;
   subscribe(cb: (e: BackendEvent) => void): void;
 }
 

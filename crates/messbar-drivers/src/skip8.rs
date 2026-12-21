@@ -165,6 +165,7 @@ fn channels(kind: Kind) -> Vec<ChannelInfo> {
 
 impl Skip8Device {
     pub async fn open(descriptor: DeviceDescriptor, kind: Kind, opened: OpenLink) -> Result<Self> {
+        let opened = crate::trace::wrap(&descriptor, opened);
         let shared = Arc::new(Shared::default());
         let reader = tokio::spawn(reader(opened.incoming, Arc::clone(&shared)));
         let mut dev = Self {

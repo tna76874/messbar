@@ -10,6 +10,8 @@
 //! | `POST /api/start`         | `{ "period": 0.1, "channels": [1, 2] }`          |
 //! | `POST /api/stop`          |                                                  |
 //! | `GET  /api/export.csv?format=de` | current recording as CSV                  |
+//! | `GET  /api/trace`         | diagnostic recording of the raw device traffic   |
+//! | `POST /api/trace`         | `{ "active": true }` starts it, `false` ends it  |
 //! | `GET  /api/live` (WebSocket) | status + live samples, see [`station::Event`] |
 //!
 //! Everything else is the web UI (embedded or from a directory).
@@ -30,8 +32,10 @@ use serde_json::json;
 
 mod assets;
 pub mod station;
+mod trace_log;
 
 pub use station::Station;
+pub use trace_log::TraceLayer;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -54,6 +58,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/start", post(start))
         .route("/stop", post(stop))
         .route("/export.csv", get(export))
+        .route("/trace", get(trace_text).post(trace_set))
         .route("/live", get(live));
     Router::new()
         .nest("/api", api)
@@ -188,6 +193,34 @@ async fn export(State(st): State<AppState>, Query(q): Query<ExportQuery>) -> imp
             ),
         ],
         body,
+    )
+}
+
+#[derive(Deserialize)]
+struct TraceBody {
+    active: bool,
+}
+
+async fn trace_set(
+    State(st): State<AppState>,
+    Json(b): Json<TraceBody>,
+) -> ApiResult<impl IntoResponse> {
+    st.station
+        .set_trace(b.active)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(st.station.status()))
+}
+
+async fn trace_text() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"messbar-diagnose.txt\"",
+            ),
+        ],
+        messbar_drivers::trace::text(),
     )
 }
 

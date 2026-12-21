@@ -9,6 +9,7 @@ interface Status {
   active_channels: number[];
   period: number | null;
   last_error: string | null;
+  trace: boolean;
 }
 
 type StationEvent =
@@ -43,6 +44,7 @@ export class StationBackend extends Emitter implements Backend {
   readonly where = location.host;
   private lastDevice: string | null = null;
   private lastRunning: boolean | null = null;
+  private lastTrace: boolean | null = null;
 
   constructor() {
     super();
@@ -72,6 +74,10 @@ export class StationBackend extends Emitter implements Backend {
           this.lastRunning = e.running;
           this.emit({ type: "running", running: e.running, channels: e.active_channels, period: e.period });
         }
+        if (e.trace !== this.lastTrace) {
+          this.lastTrace = e.trace;
+          this.emit({ type: "trace", active: e.trace });
+        }
         if (e.last_error) this.emit({ type: "error", message: e.last_error });
         break;
       }
@@ -98,5 +104,8 @@ export class StationBackend extends Emitter implements Backend {
   }
   async stop() {
     await api("stop", {});
+  }
+  async setTrace(on: boolean) {
+    await api("trace", { active: on });
   }
 }

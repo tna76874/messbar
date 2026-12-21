@@ -9,6 +9,7 @@ use messbar_core::{
     AcquisitionConfig, ChannelInfo, Device, DeviceDescriptor, DeviceInfo, Error, Recording,
     Registry, Result, Sample, SampleStream,
 };
+use messbar_drivers::trace;
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -26,6 +27,8 @@ pub struct Status {
     /// Number of rows in the current recording.
     pub rows: usize,
     pub last_error: Option<String>,
+    /// Diagnostic recording of the raw device traffic is running.
+    pub trace: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,7 +88,20 @@ impl Station {
     }
 
     pub fn status(&self) -> Status {
-        self.status.read().unwrap().clone()
+        let mut s = self.status.read().unwrap().clone();
+        s.trace = trace::is_active();
+        s
+    }
+
+    /// Start or end the diagnostic recording (see [`messbar_drivers::trace`]).
+    pub fn set_trace(&self, on: bool) -> std::io::Result<()> {
+        if on && !trace::is_active() {
+            trace::start(None)?;
+        } else if !on {
+            trace::stop();
+        }
+        self.update(|_| {});
+        Ok(())
     }
 
     /// Samples recorded so far, for clients joining late.
@@ -108,6 +124,8 @@ impl Station {
 
     pub async fn scan(&self, timeout: Duration) -> Vec<DeviceDescriptor> {
         let list = self.registry.scan(timeout).await;
+        let ids: Vec<&str> = list.iter().map(|d| d.id.as_str()).collect();
+        trace::note(&format!("Gerätesuche: {} gefunden {ids:?}", list.len()));
         *self.last_scan.lock().unwrap() = list.clone();
         list
     }
@@ -134,8 +152,15 @@ impl Station {
     fn update(&self, f: impl FnOnce(&mut Status)) {
         let status = {
             let mut s = self.status.write().unwrap();
+            let before = s.last_error.clone();
             f(&mut s);
             s.rows = self.recording.lock().unwrap().len();
+            s.trace = trace::is_active();
+            if s.last_error != before {
+                if let Some(e) = &s.last_error {
+                    trace::note(&format!("Fehler: {e}"));
+                }
+            }
             s.clone()
         };
         let _ = self.events.send(Event::Status(Box::new(status)));

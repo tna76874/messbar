@@ -15,6 +15,11 @@ struct Cli {
     #[arg(long, global = true)]
     demo: bool,
 
+    /// Diagnose: Rohdaten der Geräteverbindung in diese Datei schreiben
+    /// (zum Einschicken, wenn ein Gerät nicht wie erwartet funktioniert).
+    #[arg(long, global = true, value_name = "DATEI")]
+    trace: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -63,18 +68,39 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,messbar=info".into()),
+    use tracing_subscriber::prelude::*;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,messbar=info".into());
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_filter(filter),
         )
-        .with_writer(std::io::stderr)
+        .with(messbar_server::TraceLayer)
         .init();
 
     let cli = Cli::parse();
+    if let Some(path) = &cli.trace {
+        messbar_drivers::trace::start(Some(path))
+            .with_context(|| format!("Diagnosedatei {} anlegen", path.display()))?;
+        eprintln!(
+            "Diagnose: Rohdaten werden in {} geschrieben.",
+            path.display()
+        );
+    }
     let registry = messbar_drivers::default_registry(cli.demo);
 
-    match cli.command.unwrap_or(Command::Serve {
+    let result = run(cli.command, registry).await;
+    if let Err(e) = &result {
+        messbar_drivers::trace::note(&format!("Fehler: {e:#}"));
+    }
+    messbar_drivers::trace::stop();
+    result
+}
+
+async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyhow::Result<()> {
+    match command.unwrap_or(Command::Serve {
         listen: "127.0.0.1:8080".parse().unwrap(),
         web: None,
         no_browser: false,

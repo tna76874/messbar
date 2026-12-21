@@ -19,6 +19,10 @@ Abhängigkeiten. Mit Unit-Tests aus echten Mitschnitten absichern
   Transport und erzeugt das `Device`. Die Treiber-ID ist das Präfix der
   Geräte-ID (`<treiber>:<adresse>`).
 * In `default_registry` eintragen.
+* Im `open` des `Device` den Link mit `trace::wrap(&descriptor, opened)`
+  umhüllen. Dann erscheint der Verkehr in Diagnose-Aufzeichnungen
+  (`--trace`, *Diagnose* in der Oberfläche); `trace::parse` liest sie
+  zurück, etwa um aus einer Aufzeichnung einen Test zu machen.
 
 ## 3. Transport (falls neu)
 
@@ -42,4 +46,5 @@ sind, lassen sich so ergänzen, ohne Oberfläche oder Station anzufassen.
 - [ ] Protokoll-Tests mit realen Bytefolgen
 - [ ] Ende-zu-Ende-Test mit `ExternalDriver` und simuliertem Gerät
       (Beispiel: `messbar-drivers/src/lib.rs`)
+- [ ] Link in `open` mit `trace::wrap` umhüllt (Diagnose-Aufzeichnung)
 - [ ] Eintrag in `docs/KOMPATIBILITAET.md`

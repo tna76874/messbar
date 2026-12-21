@@ -19,6 +19,10 @@ const state = {
   devices: [] as DeviceDescriptor[],
   scanning: false,
   busy: false,
+  /** Diagnostic recording running / recorded something this session. */
+  trace: false,
+  traceUsed: false,
+  diagOpen: false,
 };
 const data = new DataSet();
 let backend: Backend;
@@ -68,6 +72,7 @@ function shell() {
       el("aside", {},
         el("section", { className: "panel", id: "device-panel" }),
         el("section", { className: "panel", id: "measure-panel" }),
+        el("section", { className: "panel diag", id: "diag-panel" }),
       ),
       el("section", { id: "view" },
         el("div", { id: "tiles" }),
@@ -95,7 +100,53 @@ function render() {
 
   renderDevicePanel();
   renderMeasurePanel();
+  renderDiagPanel();
   renderView();
+}
+
+/** Raw byte recording for bug reports: switch on, reproduce, save, send in. */
+function renderDiagPanel() {
+  const p = $("#diag-panel");
+  const details = el("details", {
+    open: state.diagOpen || state.trace,
+    ontoggle: (e: Event) => (state.diagOpen = (e.target as HTMLDetailsElement).open),
+  },
+    el("summary", {}, "Diagnose", state.trace ? el("span", { className: "rec", textContent: " ● zeichnet auf" }) : ""),
+    el("p", {
+      className: "hint",
+      textContent:
+        "Funktioniert ein Gerät nicht wie erwartet: Aufzeichnung einschalten, dann verbinden und den Fehler nachstellen. " +
+        "Die Datei enthält nur die Daten zwischen Programm und Gerät.",
+    }),
+    el("label", { className: "check" },
+      el("input", {
+        type: "checkbox",
+        checked: state.trace,
+        onchange: (e: Event) => guard(() => backend.setTrace((e.target as HTMLInputElement).checked)),
+      }),
+      el("span", { textContent: "Rohdaten aufzeichnen" }),
+    ),
+    el("button", { textContent: "Diagnose speichern", disabled: !state.traceUsed, onclick: saveTrace }),
+  );
+  p.replaceChildren(details);
+}
+
+function saveTrace() {
+  if (backend.kind === "station") {
+    // Served by the station: also works inside the Android app's WebView.
+    location.href = "api/trace";
+    return;
+  }
+  saveBlob(backend.traceText?.() ?? "", "text/plain;charset=utf-8", "messbar-diagnose", "txt");
+}
+
+function saveBlob(text: string, type: string, prefix: string, ext: string) {
+  const a = el("a", {
+    href: URL.createObjectURL(new Blob([text], { type })),
+    download: `${prefix}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${ext}`,
+  });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 function fmtPeriod(p: number | null) {
@@ -265,13 +316,7 @@ function download(german: boolean) {
     location.href = `api/export.csv${german ? "?format=de" : ""}`;
     return;
   }
-  const blob = new Blob(["\ufeff" + data.csv(german)], { type: "text/csv;charset=utf-8" });
-  const a = el("a", {
-    href: URL.createObjectURL(blob),
-    download: `messung-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.csv`,
-  });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  saveBlob("\ufeff" + data.csv(german), "text/csv;charset=utf-8", "messung", "csv");
 }
 
 let viewKey = "";
@@ -367,6 +412,11 @@ function wire(b: Backend) {
         break;
       case "error":
         toast(e.message);
+        break;
+      case "trace":
+        state.trace = e.active;
+        if (e.active) state.traceUsed = true;
+        render();
         break;
     }
   });

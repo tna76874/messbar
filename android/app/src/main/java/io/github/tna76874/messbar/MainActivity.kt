@@ -73,17 +73,18 @@ class MainActivity : Activity() {
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
     }
 
-    /** CSV export of the station: fetch it and store it in Downloads. */
+    /** Downloads of the station (CSV export, diagnostic recording): fetch and store in Downloads. */
     private fun saveDownload(url: String) {
         thread {
             val result = runCatching {
                 val bytes = URL(url).readBytes()
                 val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT).format(Date())
-                val name = "messung-$stamp.csv"
+                val diag = url.contains("/api/trace")
+                val name = if (diag) "messbar-diagnose-$stamp.txt" else "messung-$stamp.csv"
                 if (Build.VERSION.SDK_INT >= 29) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, name)
-                        put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+                        put(MediaStore.Downloads.MIME_TYPE, if (diag) "text/plain" else "text/csv")
                         put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Messbar")
                     }
                     val uri: Uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)

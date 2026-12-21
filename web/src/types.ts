@@ -51,7 +51,9 @@ export type BackendEvent =
   | { type: "running"; running: boolean; channels: number[]; period: number | null }
   | { type: "samples"; data: SampleTuple[] }
   | { type: "cleared" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  /** Diagnostic recording of the raw device traffic switched on or off. */
+  | { type: "trace"; active: boolean };
 
 export function label(c: ChannelInfo): string {
   return c.unit ? `${c.name} (${c.unit})` : c.name;

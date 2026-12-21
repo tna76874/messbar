@@ -134,6 +134,7 @@ fn channel_info(s: gdx::SensorInfo, default_mask: u32) -> ChannelInfo {
 impl GdxDevice {
     /// Perform the opening handshake on a connected link.
     pub async fn open(descriptor: DeviceDescriptor, opened: OpenLink) -> Result<Self> {
+        let opened = crate::trace::wrap(&descriptor, opened);
         let shared = Arc::new(Shared::default());
         let reader = tokio::spawn(reader(opened.incoming, Arc::clone(&shared)));
         let mut dev = Self {
