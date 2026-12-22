@@ -61,7 +61,7 @@ aber Formeln, Anpassungskurven und Geräteeinstellungen.
 | Browser | WebHID (Chrome, Edge, ChromeOS) | Web Bluetooth (Chrome, Edge, ChromeOS, Android-Chrome) |
 
 Im **Browser** laufen Go Direct, Go!Temp und Go!Link (Rohspannung, ohne
-Sensorerkennung). Unter **Android** kommen LabPro und serielle Geräte noch nicht in Frage.
+Sensorerkennung). Unter **Android** gehen serielle Geräte noch nicht; LabPro geht nur per USB.
 
 ## Quellen
 

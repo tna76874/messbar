@@ -204,6 +204,19 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_start(
     }
 }
 
+/// Line for the diagnostic recording (if it runs) and the system log: what
+/// Android reports about devices, before a driver is involved.
+#[no_mangle]
+pub extern "system" fn Java_io_github_tna76874_messbar_Native_note(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) {
+    let text = string(&mut env, &text);
+    tracing::info!("{text}");
+    messbar_drivers::trace::note(&text);
+}
+
 /// A supported device became available. `ble`: Bluetooth (else USB with ids).
 #[no_mangle]
 pub extern "system" fn Java_io_github_tna76874_messbar_Native_attach(

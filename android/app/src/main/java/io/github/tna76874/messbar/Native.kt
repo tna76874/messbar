@@ -17,5 +17,8 @@ object Native {
     /** One USB input report or BLE notification. */
     external fun deliver(handle: Long, data: ByteArray)
 
+    /** Line for the diagnostic recording. */
+    external fun note(text: String)
+
     external fun isSupportedUsb(vendorId: Int, productId: Int): Boolean
 }

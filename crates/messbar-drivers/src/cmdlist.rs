@@ -95,6 +95,7 @@ async fn reader(
 
 impl CmdListDevice {
     pub async fn open(descriptor: DeviceDescriptor, opened: OpenLink) -> Result<Self> {
+        let opened = crate::trace::wrap(&descriptor, opened);
         let (tx, replies) = mpsc::channel(64);
         let sink = SharedSink::default();
         let mut dev = Self {

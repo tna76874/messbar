@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- vendor 0x08F7: 0x0010 framed protocol, 0x0002 thermometer, 0x0003 analog interface,
+    <!-- vendor 0x08F7: 0x0010 framed protocol, 0x0001 interface with text commands, 0x0002 thermometer, 0x0003 analog interface,
          0x0004 motion detector, 0x0007 chromatograph -->
     <usb-device vendor-id="2295" product-id="16" />
+    <usb-device vendor-id="2295" product-id="1" />
     <usb-device vendor-id="2295" product-id="2" />
     <usb-device vendor-id="2295" product-id="3" />
     <usb-device vendor-id="2295" product-id="4" />

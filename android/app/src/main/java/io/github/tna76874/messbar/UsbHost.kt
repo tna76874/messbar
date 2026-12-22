@@ -12,10 +12,12 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
-import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 
-/** USB HID devices through UsbManager: interrupt endpoints, no kernel driver needed. */
+/**
+ * USB devices through UsbManager, no kernel driver needed: HID devices with
+ * interrupt endpoints, others with a pair of bulk endpoints.
+ */
 class UsbHost(private val ctx: Context) {
     private val usb = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
     private val open = ConcurrentHashMap<Long, Conn>()
@@ -34,8 +36,12 @@ class UsbHost(private val ctx: Context) {
         override fun onReceive(context: Context, intent: Intent) {
             val device = intent.parcelableDevice() ?: return
             when (intent.action) {
-                ACTION_PERMISSION ->
-                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) attach(device)
+                ACTION_PERMISSION -> {
+                    // Asked directly: the extra is missing on some devices.
+                    val granted = usb.hasPermission(device)
+                    Native.note("USB ${describe(device)}: Zugriff ${if (granted) "erlaubt" else "abgelehnt"}")
+                    if (granted) attach(device)
+                }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> consider(device)
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     close(device.deviceId.toLong())
@@ -62,14 +68,25 @@ class UsbHost(private val ctx: Context) {
 
     /** Attach every supported device; ask for permission where needed. */
     fun refresh() {
-        usb.deviceList.values.forEach(::consider)
+        val devices = usb.deviceList.values
+        if (devices.isEmpty()) {
+            Native.note("USB: Android meldet kein Gerät (OTG-Adapter, Kabel, Stromversorgung des Geräts prüfen)")
+        }
+        devices.forEach(::consider)
     }
 
+    private fun describe(d: UsbDevice) =
+        "%04x:%04x %s".format(d.vendorId, d.productId, d.productName ?: "ohne Namen")
+
     fun consider(device: UsbDevice) {
-        if (!Native.isSupportedUsb(device.vendorId, device.productId)) return
+        if (!Native.isSupportedUsb(device.vendorId, device.productId)) {
+            Native.note("USB ${describe(device)}: wird nicht unterstützt")
+            return
+        }
         if (usb.hasPermission(device)) {
             attach(device)
         } else {
+            Native.note("USB ${describe(device)}: frage nach Zugriff")
             val intent = Intent(ACTION_PERMISSION).setPackage(ctx.packageName)
             val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
             usb.requestPermission(device, PendingIntent.getBroadcast(ctx, device.deviceId, intent, flags))
@@ -81,25 +98,35 @@ class UsbHost(private val ctx: Context) {
         Native.attach(device.deviceId.toLong(), device.vendorId, device.productId, false, name)
     }
 
+    /** Interface with its input and output (HID devices may lack the latter). */
+    private fun endpoints(device: UsbDevice): Triple<UsbInterface, UsbEndpoint, UsbEndpoint?>? {
+        for (type in intArrayOf(UsbConstants.USB_ENDPOINT_XFER_INT, UsbConstants.USB_ENDPOINT_XFER_BULK)) {
+            for (i in 0 until device.interfaceCount) {
+                val iface = device.getInterface(i)
+                val all = (0 until iface.endpointCount).map(iface::getEndpoint).filter { it.type == type }
+                val input = all.firstOrNull { it.direction == UsbConstants.USB_DIR_IN } ?: continue
+                val output = all.firstOrNull { it.direction == UsbConstants.USB_DIR_OUT }
+                // Without output only HID devices can be written to.
+                if (output == null && type == UsbConstants.USB_ENDPOINT_XFER_BULK) continue
+                return Triple(iface, input, output)
+            }
+        }
+        return null
+    }
+
+    private fun refuse(device: UsbDevice, why: String): Boolean {
+        Native.note("USB ${describe(device)}: $why")
+        return false
+    }
+
     fun open(handle: Long): Boolean {
         val device = usb.deviceList.values.firstOrNull { it.deviceId.toLong() == handle } ?: return false
-        val connection = usb.openDevice(device) ?: return false
-        val iface = device.getInterface(0)
+        if (!usb.hasPermission(device)) return refuse(device, "kein Zugriff erlaubt")
+        val (iface, input, output) = endpoints(device) ?: return refuse(device, "keine passenden Endpunkte")
+        val connection = usb.openDevice(device) ?: return refuse(device, "lässt sich nicht öffnen")
         if (!connection.claimInterface(iface, true)) {
             connection.close()
-            return false
-        }
-        var input: UsbEndpoint? = null
-        var output: UsbEndpoint? = null
-        for (i in 0 until iface.endpointCount) {
-            val ep = iface.getEndpoint(i)
-            if (ep.type != UsbConstants.USB_ENDPOINT_XFER_INT) continue
-            if (ep.direction == UsbConstants.USB_DIR_IN) input = ep else output = ep
-        }
-        if (input == null) {
-            connection.releaseInterface(iface)
-            connection.close()
-            return false
+            return refuse(device, "ist durch ein anderes Programm belegt")
         }
         val conn = Conn(connection, iface, input, output)
         conn.reader = Thread({
@@ -121,7 +148,7 @@ class UsbHost(private val ctx: Context) {
             // HID SET_REPORT (output report, id 0) over the control pipe.
             c.connection.controlTransfer(0x21, 0x09, 0x0200, c.iface.id, data, data.size, 1000)
         }
-        if (n < 0) Log.w(TAG, "USB-Schreiben fehlgeschlagen")
+        if (n < 0) Native.note("USB: Schreiben fehlgeschlagen")
         return n >= 0
     }
 
@@ -134,7 +161,6 @@ class UsbHost(private val ctx: Context) {
     }
 
     companion object {
-        private const val TAG = "messbar"
         private const val ACTION_PERMISSION = "io.github.tna76874.messbar.USB_PERMISSION"
     }
 }

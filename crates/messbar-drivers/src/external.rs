@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use messbar_core::{Device, DeviceDescriptor, Driver, Error, Result, TransportKind};
-use messbar_proto::{escbus, gdx, skip8};
+use messbar_proto::{cmdlist, escbus, gdx, skip8};
 use tokio::sync::mpsc;
 
 use crate::link::{OpenLink, PacketLink, INCOMING_CAPACITY};
@@ -51,6 +51,8 @@ pub enum Protocol {
     Skip8Analog,
     /// 8-byte protocol, motion detector.
     Skip8Motion,
+    /// Text commands over a pair of USB bulk endpoints.
+    CmdList,
     /// Cascadable modules, USB reports of the given size.
     EscBus { report_len: usize },
 }
@@ -66,6 +68,7 @@ impl Protocol {
         }
         match product_id {
             gdx::USB_PID => Some(Self::GdxUsb),
+            cmdlist::USB_PID => Some(Self::CmdList),
             skip8::USB_PID_THERMOMETER => Some(Self::Skip8Thermometer),
             skip8::USB_PID_ANALOG | skip8::USB_PID_CHROMATOGRAPH => Some(Self::Skip8Analog),
             skip8::USB_PID_MOTION => Some(Self::Skip8Motion),
@@ -173,6 +176,7 @@ impl PacketLink for ExternalLink {
             Protocol::Skip8Thermometer
             | Protocol::Skip8Analog
             | Protocol::Skip8Motion
+            | Protocol::CmdList
             | Protocol::EscBus { .. } => {
                 self.bridge.write(self.handle, packet)?;
             }
@@ -254,6 +258,9 @@ impl Driver for ExternalDriver {
             Protocol::GdxUsb | Protocol::GdxBle => {
                 Box::new(crate::gdx::GdxDevice::open(d.clone(), opened).await?)
             }
+            Protocol::CmdList => {
+                Box::new(crate::cmdlist::CmdListDevice::open(d.clone(), opened).await?)
+            }
             Protocol::EscBus { report_len } => Box::new(
                 crate::escbus::EscBusDevice::open(d.clone(), Some(report_len), opened).await?,
             ),
@@ -267,5 +274,80 @@ impl Driver for ExternalDriver {
             }
         };
         Ok(dev)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Weak;
+
+    /// The Android app offers exactly the devices in its USB filter. Every
+    /// one needs a protocol here, and the other way round.
+    #[test]
+    fn android_filter_matches_the_protocols() {
+        let xml = include_str!("../../../android/app/src/main/res/xml/device_filter.xml");
+        let number = |line: &str, key: &str| -> Option<u16> {
+            let rest = line.split_once(&format!("{key}=\""))?.1;
+            rest.split_once('"')?.0.parse().ok()
+        };
+        let listed: Vec<(u16, u16)> = xml
+            .lines()
+            .filter_map(|l| Some((number(l, "vendor-id")?, number(l, "product-id")?)))
+            .collect();
+        assert!(!listed.is_empty());
+        for vendor in [gdx::USB_VID, escbus::USB_VID] {
+            for product in 0..=u16::MAX {
+                assert_eq!(
+                    Protocol::from_usb(vendor, product).is_some(),
+                    listed.contains(&(vendor, product)),
+                    "{vendor:04x}:{product:04x}"
+                );
+            }
+        }
+    }
+
+    /// Interface with text commands behind the bridge of the app.
+    struct Host(Mutex<Weak<ExternalDriver>>);
+
+    impl HostBridge for Host {
+        fn open(&self, _h: u64) -> Result<()> {
+            Ok(())
+        }
+        fn write(&self, h: u64, data: &[u8]) -> Result<()> {
+            let answer = match std::str::from_utf8(data).unwrap().trim() {
+                "s{7}" => {
+                    let mut v = [0.0; cmdlist::STATUS_LEN];
+                    (v[0], v[3]) = (6.26, 8888.0);
+                    let v: Vec<String> = v.iter().map(|x| format!("{x:+.5E}")).collect();
+                    format!("{{ {} }}\r\n", v.join(", "))
+                }
+                c if c.starts_with("s{116,") => "\" \"\r\n".into(),
+                c if c.starts_with("s{3,") => "{ +2.50000E+00, +1.00000E-01 }\r\n".into(),
+                _ => return Ok(()),
+            };
+            let driver = self.0.lock().unwrap().upgrade().unwrap();
+            for part in answer.as_bytes().chunks(64) {
+                driver.deliver(h, part);
+            }
+            Ok(())
+        }
+        fn close(&self, _h: u64) {}
+    }
+
+    #[tokio::test]
+    async fn text_command_interface_through_the_app() {
+        let host = Arc::new(Host(Mutex::new(Weak::new())));
+        let driver = Arc::new(ExternalDriver::new(host.clone()));
+        *host.0.lock().unwrap() = Arc::downgrade(&driver);
+        let protocol = Protocol::from_usb(gdx::USB_VID, cmdlist::USB_PID).unwrap();
+        driver.attach(3, protocol, "Interface");
+        let list = driver.scan(Duration::ZERO).await.unwrap();
+        let mut dev = driver.open(&list[0]).await.unwrap();
+        assert_eq!(dev.info().firmware.as_deref(), Some("6.26000"));
+        let mut rx = dev.start(&Default::default()).await.unwrap();
+        let s = rx.recv().await.unwrap();
+        assert_eq!((s.channel, s.value), (1, 2.5));
+        dev.close().await.unwrap();
     }
 }

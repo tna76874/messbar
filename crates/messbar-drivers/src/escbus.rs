@@ -110,6 +110,7 @@ impl EscBusDevice {
         report_len: Option<usize>,
         opened: OpenLink,
     ) -> Result<Self> {
+        let opened = crate::trace::wrap(&descriptor, opened);
         let mut dev = Self {
             info: DeviceInfo {
                 name: descriptor.name.clone(),
