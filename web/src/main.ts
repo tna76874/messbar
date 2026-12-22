@@ -3,10 +3,18 @@ import type { Backend } from "./backend/backend.ts";
 import { BrowserBackend, browserSupport } from "./backend/browser.ts";
 import { detectStation, StationBackend } from "./backend/station.ts";
 import { DataSet } from "./data.ts";
+import { $, COLORS, el, saveText, toast } from "./dom.ts";
+import { Beispiele, Katalog } from "./katalog/katalog-ui.ts";
+import type { Original } from "./katalog/logik.ts";
+import type { Versuch } from "./katalog/versuche.ts";
+import { Fuehrung } from "./katalog/fuehrung-ui.ts";
 import { drawPlot } from "./plot.ts";
+import { type Datensatz, leseProjekt } from "./projekt.ts";
+import { DATEITYPEN, ProjektAnsicht } from "./projekt-ui.ts";
+import { type Ablage, BrowserAblage, type Eintrag, StationAblage } from "./sammlung/ablage.ts";
+import { schreibeMessung, tabelleAus, zeitText } from "./sammlung/messung.ts";
+import { SammlungAnsicht } from "./sammlung/sammlung-ui.ts";
 import { type Connected, type DeviceDescriptor, label } from "./types.ts";
-
-const COLORS = ["#0f5c8c", "#d1495b", "#2a9d8f", "#e9a03b", "#6a4c93", "#3d5a80"];
 
 const state = {
   device: null as Connected | null,
@@ -23,28 +31,127 @@ const state = {
   trace: false,
   traceUsed: false,
   diagOpen: false,
+  /** Counts recordings, to tell a saved one from the next. */
+  lauf: 0,
+  ansicht: "messen" as "messen" | "katalog" | "sammlung" | "projekt",
 };
 const data = new DataSet();
 let backend: Backend;
 let dirty = true;
 
-const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
-const el = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & Record<string, unknown> = {},
-  ...children: (Node | string | null | undefined | false)[]
-) => {
-  const e = document.createElement(tag);
-  Object.assign(e, props);
-  for (const c of children) if (c) e.append(c);
-  return e;
-};
+let ablage: Ablage;
+let beispiele: Beispiele;
+let katalog: Katalog;
+let sammlung: SammlungAnsicht;
+/** View to return to from an opened file. */
+let vorher: typeof state.ansicht = "messen";
+/** Content last saved: the button then says so instead of saving twice. */
+let gesichert = "";
 
-function toast(message: string) {
-  const t = el("div", { className: "toast", textContent: message });
-  $("#toasts").append(t);
-  setTimeout(() => t.remove(), 6000);
+function baueSammlung() {
+  const station = backend.kind === "station";
+  ablage = station ? new StationAblage() : new BrowserAblage(() => sammlungGeaendert());
+  beispiele = new Beispiele(ablage);
+  katalog = new Katalog(ablage, beispiele, zeigeVersuch, (o) => void oeffneOriginal(o));
+  sammlung = new SammlungAnsicht(
+    ablage,
+    (e) => void oeffneEintrag(e),
+    station ? "Liegt auf der Messstation. Alle verbundenen Geräte sehen dieselbe Liste." : "Liegt in diesem Browser auf diesem Gerät. Zum Weitergeben „Als Datei“ wählen.",
+    () => $("#datei").click(),
+  );
 }
+
+function sammlungGeaendert() {
+  void katalog.geaendert();
+  if (state.ansicht === "sammlung") void sammlung.lade();
+}
+
+/** One click: named after experiment and time, can be renamed later. */
+function speicherKnopf(titel: string, versuch?: string, tabelle?: Datensatz): HTMLElement {
+  const d = () => tabelle ?? tabelleAus(data);
+  const kennung = () => JSON.stringify([titel, state.lauf, tabelle?.columns.map((c) => c.values) ?? data.rows]);
+  const fertig = gesichert === kennung();
+  return el("button", {
+    className: "primary", id: "speichern", disabled: fertig || state.running || !(tabelle ?? data.rows),
+    textContent: fertig ? "✓ Gespeichert" : "Speichern",
+    onclick: () =>
+      guard(async () => {
+        const t = d(), k = kennung();
+        const geraet = state.device?.info.name;
+        const blob = schreibeMessung(titel, t, { versuch, geraet });
+        await ablage.speichere("messung", `${titel}, ${zeitText(Date.now())}`, `${t.columns[0]?.values.length ?? 0} Werte`, blob);
+        gesichert = k;
+        toast("Gespeichert. Zu finden oben unter „Gespeichert“.");
+      }),
+  });
+}
+
+const projekt = new ProjektAnsicht(() => zeige(vorher), () => backend.kind === "station");
+const fuehrung = new Fuehrung({
+  data,
+  station: () => backend.kind === "station",
+  device: () => state.device,
+  running: () => state.running,
+  busy: () => state.busy,
+  start: (cfg) => {
+    // If the start fails, an older recording must not pass for the result.
+    data.clear();
+    state.lauf++;
+    return guard(() => backend.start(cfg));
+  },
+  stop: () => guard(() => backend.stop()),
+  disconnect: () => guard(() => backend.disconnect()),
+  verbinden: () => verbindenElemente(),
+  exportieren: (german) => download(german),
+  zurueck: () => {
+    fuehrung.waehle(null);
+    zeige("katalog");
+  },
+  original: (o) => void oeffneOriginal(o),
+  beispiele: () => beispiele.alle(),
+  speichern: speicherKnopf,
+});
+
+function zeige(ansicht: typeof state.ansicht) {
+  state.ansicht = ansicht;
+  if (ansicht === "sammlung") void sammlung.lade();
+  render();
+  window.scrollTo(0, 0);
+}
+
+function zeigeVersuch(v: Versuch) {
+  fuehrung.waehle(v);
+  zeige("messen");
+}
+
+/** `eintrag`: comes from the library, needs no save button. */
+async function oeffneDatei(name: string, bytes: () => Promise<ArrayBuffer>, eintrag = false) {
+  await guard(async () => {
+    const b = await bytes();
+    const p = await leseProjekt(new Uint8Array(b));
+    let fertig = false;
+    const knopf = () => {
+      const k = el("button", {
+        className: "primary", textContent: fertig ? "✓ Gespeichert" : "Speichern", disabled: fertig,
+        onclick: () =>
+          guard(async () => {
+            const eigen = p.format === "messbar";
+            await ablage.speichere(eigen ? "messung" : "projekt", eigen ? name.replace(/\.messbar$/i, "") : name, `${p.datasets.length} Messreihen`, new Blob([b]));
+            fertig = true;
+            k.replaceWith(knopf());
+          }),
+      });
+      return k;
+    };
+    projekt.zeige(name, p, eintrag ? null : knopf);
+    if (state.ansicht !== "projekt") vorher = state.ansicht;
+    zeige("projekt");
+  });
+}
+
+const oeffneEintrag = (e: Eintrag) => oeffneDatei(e.name, async () => (await ablage.lade(e.id)).arrayBuffer(), true);
+/** Sample files are part of a loaded catalogue. */
+const oeffneOriginal = (o: Original) => oeffneDatei(o.titel, () => beispiele.lade(o), true);
 
 async function guard(f: () => Promise<unknown>) {
   state.busy = true;
@@ -65,22 +172,50 @@ function shell() {
   $("#app").replaceChildren(
     el("header", {},
       el("div", { className: "brand" }, el("img", { src: "./icon.svg", alt: "" }), "Messbar"),
+      el("nav", {},
+        el("button", { id: "nav-messen", textContent: "Messen", onclick: () => { fuehrung.waehle(null); zeige("messen"); } }),
+        el("button", { id: "nav-katalog", textContent: "Versuche", onclick: () => zeige("katalog") }),
+        el("button", { id: "nav-sammlung", textContent: "Gespeichert", onclick: () => zeige("sammlung") }),
+        el("button", { id: "nav-datei", textContent: "Datei öffnen", onclick: () => $("#datei").click() }),
+        el("input", {
+          id: "datei", type: "file", accept: DATEITYPEN, hidden: true,
+          onchange: (e: Event) => {
+            const input = e.target as HTMLInputElement;
+            const f = input.files?.[0];
+            if (f) void oeffneDatei(f.name, () => f.arrayBuffer());
+            input.value = "";
+          },
+        }),
+      ),
       el("span", { id: "mode", className: "badge" }),
       el("span", { id: "status", className: "status" }),
     ),
-    el("main", {},
+    el("main", { id: "messen" },
       el("aside", {},
         el("section", { className: "panel", id: "device-panel" }),
         el("section", { className: "panel", id: "measure-panel" }),
         el("section", { className: "panel diag", id: "diag-panel" }),
       ),
       el("section", { id: "view" },
+        el("div", { id: "guide" }),
         el("div", { id: "tiles" }),
         el("div", { id: "plots" }),
+        el("div", { id: "beispiele" }),
       ),
     ),
+    el("section", { id: "katalog" }, katalog.root),
+    el("section", { id: "sammlung" }, sammlung.root),
+    el("section", { id: "projekt" }, projekt.root),
     el("div", { id: "toasts" }),
   );
+  // Dropping a file anywhere opens it.
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const f = e.dataTransfer?.files[0];
+    if (f?.name.endsWith(".mbkatalog")) void katalog.ladeKatalog(f);
+    else if (f) void oeffneDatei(f.name, () => f.arrayBuffer());
+  });
 }
 
 function render() {
@@ -97,6 +232,19 @@ function render() {
       ? `${data.rows ? data.rows + " Werte" : "bereit"}`
       : "kein Gerät verbunden";
   st.classList.toggle("live", state.running);
+
+  for (const a of ["messen", "katalog", "sammlung", "projekt"] as const) $(`#${a}`).hidden = state.ansicht !== a;
+  $("#nav-messen").classList.toggle("active", state.ansicht === "messen");
+  $("#nav-katalog").classList.toggle("active", state.ansicht === "katalog");
+  $("#nav-sammlung").classList.toggle("active", state.ansicht === "sammlung");
+  katalog.render(state.device);
+  fuehrung.render($("#guide"), $("#beispiele"));
+  const gefuehrt = fuehrung.versuch !== null;
+  // The guide shows the connect buttons itself.
+  $("#device-panel").hidden = gefuehrt && !state.device;
+  $("#plots").hidden = fuehrung.eigenesDiagramm;
+  $("#tiles").hidden = gefuehrt && !fuehrung.zeigtWerte;
+  if (gefuehrt && !fuehrung.zeigtWerte) $("#plots").hidden = true;
 
   renderDevicePanel();
   renderMeasurePanel();
@@ -137,16 +285,7 @@ function saveTrace() {
     location.href = "api/trace";
     return;
   }
-  saveBlob(backend.traceText?.() ?? "", "text/plain;charset=utf-8", "messbar-diagnose", "txt");
-}
-
-function saveBlob(text: string, type: string, prefix: string, ext: string) {
-  const a = el("a", {
-    href: URL.createObjectURL(new Blob([text], { type })),
-    download: `${prefix}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${ext}`,
-  });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  saveText(backend.traceText?.() ?? "", "text/plain;charset=utf-8", "messbar-diagnose", "txt");
 }
 
 function fmtPeriod(p: number | null) {
@@ -170,8 +309,16 @@ function renderDevicePanel() {
       ),
       el("button", { textContent: "Trennen", disabled: state.busy, onclick: () => guard(() => backend.disconnect()) }),
     );
-  } else if (backend.kind === "station") {
-    children.push(
+  } else {
+    children.push(...verbindenElemente());
+  }
+  p.replaceChildren(...children);
+}
+
+/** Buttons and list for connecting a device. */
+function verbindenElemente(): (Node | string)[] {
+  if (backend.kind === "station") {
+    return [
       el("button", {
         className: "primary",
         textContent: state.scanning ? "Suche läuft …" : "Geräte suchen",
@@ -201,34 +348,32 @@ function renderDevicePanel() {
           ),
         ),
       ),
-    );
-  } else {
-    children.push(
-      el("button", {
-        className: "primary",
-        textContent: "USB-Gerät verbinden",
-        disabled: !browserSupport.usb || state.busy,
-        title: browserSupport.usb ? "" : "Dieser Browser unterstützt kein WebHID (Chrome, Edge, Chromebook verwenden).",
-        onclick: () => guard(() => backend.connect("usb")),
-      }),
-      el("button", {
-        className: "primary",
-        textContent: "Bluetooth-Gerät verbinden",
-        disabled: !browserSupport.bluetooth || state.busy,
-        title: browserSupport.bluetooth ? "" : "Dieser Browser unterstützt kein Web Bluetooth.",
-        onclick: () => guard(() => backend.connect("bluetooth")),
-      }),
-      el("button", { textContent: "Demo ohne Gerät", disabled: state.busy, onclick: () => guard(() => backend.connect("demo")) }),
-      !browserSupport.usb && !browserSupport.bluetooth
-        ? el("p", {
-            className: "hint",
-            textContent:
-              "Für den direkten Gerätezugriff Chrome oder Edge am PC oder ein Chromebook verwenden – oder die Messbar-App bzw. eine Messstation nutzen.",
-          })
-        : "",
-    );
+    ];
   }
-  p.replaceChildren(...children);
+  return [
+    el("button", {
+      className: "primary",
+      textContent: "USB-Gerät verbinden",
+      disabled: !browserSupport.usb || state.busy,
+      title: browserSupport.usb ? "" : "Dieser Browser unterstützt kein WebHID (Chrome, Edge, Chromebook verwenden).",
+      onclick: () => guard(() => backend.connect("usb")),
+    }),
+    el("button", {
+      className: "primary",
+      textContent: "Bluetooth-Gerät verbinden",
+      disabled: !browserSupport.bluetooth || state.busy,
+      title: browserSupport.bluetooth ? "" : "Dieser Browser unterstützt kein Web Bluetooth.",
+      onclick: () => guard(() => backend.connect("bluetooth")),
+    }),
+    el("button", { textContent: "Demo ohne Gerät", disabled: state.busy, onclick: () => guard(() => backend.connect("demo")) }),
+    !browserSupport.usb && !browserSupport.bluetooth
+      ? el("p", {
+          className: "hint",
+          textContent:
+            "Für den direkten Gerätezugriff Chrome oder Edge am PC oder ein Chromebook verwenden – oder die Messbar-App bzw. eine Messstation nutzen.",
+        })
+      : "",
+  ];
 }
 
 function transportLabel(d: DeviceDescriptor) {
@@ -238,7 +383,7 @@ function transportLabel(d: DeviceDescriptor) {
 
 function renderMeasurePanel() {
   const p = $("#measure-panel");
-  if (!state.device) {
+  if (!state.device || fuehrung.versuch) {
     p.replaceChildren();
     p.hidden = true;
     return;
@@ -304,10 +449,11 @@ function renderMeasurePanel() {
         }),
   );
   const exportRow = el("div", { className: "actions" },
+    speicherKnopf("Messung"),
     el("button", { textContent: "CSV (Excel/LibreOffice)", disabled: !data.rows, onclick: () => download(true) }),
     el("button", { textContent: "CSV (international)", disabled: !data.rows, onclick: () => download(false) }),
   );
-  p.replaceChildren(el("h2", { textContent: "Messung" }), list, period, windowSel, actions, el("h2", { textContent: "Export" }), exportRow);
+  p.replaceChildren(el("h2", { textContent: "Messung" }), list, period, windowSel, actions, el("h2", { textContent: "Ergebnis" }), exportRow);
 }
 
 function download(german: boolean) {
@@ -316,7 +462,7 @@ function download(german: boolean) {
     location.href = `api/export.csv${german ? "?format=de" : ""}`;
     return;
   }
-  saveBlob("\ufeff" + data.csv(german), "text/csv;charset=utf-8", "messung", "csv");
+  saveText("\ufeff" + data.csv(german), "text/csv;charset=utf-8", "messung", "csv");
 }
 
 let viewKey = "";
@@ -341,7 +487,9 @@ function renderView() {
       $("#plots").append(
         el("p", {
           className: "empty",
-          textContent: state.device ? "Kanäle wählen und Start drücken." : "Zuerst ein Gerät verbinden.",
+          textContent: state.device
+            ? "Kanäle wählen und Start drücken."
+            : "Zuerst ein Gerät verbinden. Oder oben „Versuche“ wählen: Messbar führt Schritt für Schritt durch.",
         }),
       );
     }
@@ -365,6 +513,8 @@ function frame() {
       const canvas = document.getElementById(`p${c.number}`) as HTMLCanvasElement | null;
       if (canvas) drawPlot(canvas, data.series.get(c.number)!, { color: COLORS[i % COLORS.length], unit: c.unit, window: state.window });
     });
+    if (state.ansicht === "projekt") projekt.draw();
+    fuehrung.draw();
     const st = $("#status");
     if (state.running) st.textContent = `● Messung läuft · ${data.rows} Werte · Intervall ${fmtPeriod(state.period)}`;
   }
@@ -402,13 +552,20 @@ function wire(b: Backend) {
         }
         render();
         break;
+      case "library":
+        sammlungGeaendert();
+        break;
       case "cleared":
+        state.lauf++;
         if (state.device) data.reset(state.device.channels.filter((c) => state.selected.has(c.number)));
         render();
         break;
       case "samples":
         data.add(e.data);
+        fuehrung.neueWerte();
         dirty = true;
+        // The last values arrive after the stop: update count and result.
+        if (!state.running) render();
         break;
       case "error":
         toast(e.message);
@@ -426,6 +583,7 @@ window.addEventListener("resize", () => (dirty = true));
 
 (async () => {
   backend = (await detectStation()) ? new StationBackend() : new BrowserBackend();
+  baueSammlung();
   shell();
   wire(backend);
   render();

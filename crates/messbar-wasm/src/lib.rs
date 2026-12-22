@@ -21,6 +21,13 @@ pub use session::{Session, Transport};
 mod bindings {
     use wasm_bindgen::prelude::*;
 
+    /// Read a saved project file. Returns `messbar_import::Project` as JSON.
+    #[wasm_bindgen]
+    pub fn read_project(data: &[u8]) -> Result<String, JsError> {
+        let p = messbar_import::read(data).map_err(|e| JsError::new(&e.0))?;
+        serde_json::to_string(&p).map_err(|e| JsError::new(&e.to_string()))
+    }
+
     /// JavaScript wrapper around [`crate::Session`].
     #[wasm_bindgen(js_name = Session)]
     pub struct JsSession(crate::Session);

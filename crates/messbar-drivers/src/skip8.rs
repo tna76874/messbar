@@ -1,8 +1,10 @@
 //! Device logic for the 8-byte packet protocol ([`messbar_proto::skip8`]):
-//! older USB thermometer and single-channel analog interface.
+//! older USB thermometer, single-channel analog interface and ultrasonic
+//! motion detector.
 //!
-//! Status: raw voltage / temperature. Automatic sensor identification and
-//! stored calibrations of plugged-in analog sensors are not read yet.
+//! The analog interface identifies the plugged-in sensor when opened and uses
+//! the calibration stored in the sensor's memory (or the built-in table for
+//! sensors identified by a resistor). The bare voltages remain available.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,17 +14,22 @@ use messbar_core::{
     AcquisitionConfig, ChannelInfo, Device, DeviceDescriptor, DeviceInfo, Error, Result, Sample,
     SampleStream, SAMPLE_CHANNEL_CAPACITY,
 };
-use messbar_proto::skip8::{self, cmd, input, Incoming};
+use messbar_proto::sensor::{self, channel, Analog, FactoryCalibration, SensorRecord};
+use messbar_proto::skip8::{self, cmd, Assembler, Incoming};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::link::{OpenLink, PacketLink};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+/// The analog interface needs up to 6 s after being plugged in.
+const POWER_UP_RETRIES: u32 = 15;
+const POWER_UP_WAIT: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Thermometer,
     Analog,
+    Motion,
 }
 
 impl Kind {
@@ -30,21 +37,25 @@ impl Kind {
         match self {
             Kind::Thermometer => skip8::TICK_THERMOMETER_S,
             Kind::Analog => skip8::TICK_ANALOG_S,
+            Kind::Motion => skip8::TICK_MOTION_S,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
 enum Conversion {
     Celsius,
-    Volts(u8),
+    Metres,
+    Analog(Analog, u8),
 }
 
 impl Conversion {
-    fn apply(self, raw: i16) -> f64 {
+    fn apply(&self, packet: &[u8], raw: Vec<i16>) -> Vec<f64> {
         match self {
-            Conversion::Celsius => skip8::thermometer_celsius(raw),
-            Conversion::Volts(inp) => skip8::analog_volts(raw, inp),
+            Conversion::Celsius => raw.into_iter().map(skip8::thermometer_celsius).collect(),
+            Conversion::Metres => skip8::decode_motion(packet).into_iter().collect(),
+            Conversion::Analog(a, channel) => {
+                raw.into_iter().map(|r| a.convert(*channel, r)).collect()
+            }
         }
     }
 }
@@ -57,8 +68,10 @@ struct Sink {
     conversion: Conversion,
 }
 
+/// Payload, or the status code of a rejected command.
+type Answer = std::result::Result<Vec<u8>, u8>;
 /// A command waiting for its reply: command byte and where to send the answer.
-type Pending = Option<(u8, oneshot::Sender<Result<Vec<u8>>>)>;
+type Pending = Option<(u8, oneshot::Sender<Answer>)>;
 
 #[derive(Default)]
 struct Shared {
@@ -71,6 +84,9 @@ pub struct Skip8Device {
     info: DeviceInfo,
     channels: Vec<ChannelInfo>,
     kind: Kind,
+    analog: Analog,
+    /// Identification number of the sensor the channels were built for.
+    sensor_id: Option<u32>,
     link: Arc<dyn PacketLink>,
     shared: Arc<Shared>,
     lock: tokio::sync::Mutex<()>,
@@ -79,41 +95,32 @@ pub struct Skip8Device {
 }
 
 async fn reader(mut incoming: mpsc::Receiver<Vec<u8>>, shared: Arc<Shared>) {
+    let mut assembler = Assembler::default();
     while let Some(packet) = incoming.recv().await {
         match skip8::decode(&packet) {
             Ok(Incoming::Measurement(raw)) => {
                 if let Some(s) = shared.sink.lock().unwrap().as_mut() {
-                    for r in raw {
+                    for value in s.conversion.apply(&packet, raw) {
                         let sample = Sample {
                             channel: s.channel,
                             index: s.index,
                             time: s.index as f64 * s.period_s,
-                            value: s.conversion.apply(r),
+                            value,
                         };
                         s.index += 1;
                         let _ = s.tx.try_send(sample);
                     }
                 }
             }
-            Ok(Incoming::Response {
-                command,
-                error,
-                payload,
-            }) => {
-                let mut pending = shared.pending.lock().unwrap();
-                if pending.as_ref().is_some_and(|(c, _)| *c == command) {
-                    let (_, reply) = pending.take().unwrap();
-                    let _ = reply.send(if error {
-                        Err(Error::Protocol(format!(
-                            "Befehl 0x{command:02x} abgelehnt (Status 0x{:02x})",
-                            payload.first().copied().unwrap_or(0)
-                        )))
-                    } else {
-                        Ok(payload)
-                    });
+            Ok(other) => {
+                if let Some(r) = assembler.push(other) {
+                    let mut pending = shared.pending.lock().unwrap();
+                    if pending.as_ref().is_some_and(|(c, _)| *c == r.command) {
+                        let (_, reply) = pending.take().unwrap();
+                        let _ = reply.send(r.result);
+                    }
                 }
             }
-            Ok(_) => {}
             Err(e) => tracing::debug!("Paket verworfen: {e}"),
         }
     }
@@ -121,7 +128,7 @@ async fn reader(mut incoming: mpsc::Receiver<Vec<u8>>, shared: Arc<Shared>) {
     shared.pending.lock().unwrap().take();
 }
 
-fn channels(kind: Kind) -> Vec<ChannelInfo> {
+fn channels(kind: Kind, analog: &Analog) -> Vec<ChannelInfo> {
     let base = |number, name: &str, unit: &str, min: f64, range| ChannelInfo {
         number,
         name: name.into(),
@@ -141,24 +148,55 @@ fn channels(kind: Kind) -> Vec<ChannelInfo> {
             skip8::MIN_PERIOD_THERMOMETER_S,
             (-20.0, 110.0),
         )],
+        Kind::Motion => vec![base(
+            1,
+            "Abstand",
+            "m",
+            skip8::MIN_PERIOD_MOTION_S,
+            (0.0, 6.0),
+        )],
         Kind::Analog => {
             let mut low = base(
-                1,
+                channel::LOW,
                 "Spannung 0…5 V",
                 "V",
                 skip8::MIN_PERIOD_ANALOG_S,
                 (0.0, 5.0),
             );
             let mut high = base(
-                2,
+                channel::HIGH,
                 "Spannung ±10 V",
                 "V",
                 skip8::MIN_PERIOD_ANALOG_S,
                 (-10.0, 10.0),
             );
-            low.exclusive_with = vec![2];
-            high.exclusive_with = vec![1];
-            vec![low, high]
+            low.exclusive_with = vec![channel::HIGH, channel::SENSOR];
+            high.exclusive_with = vec![channel::LOW, channel::SENSOR];
+            let Some(s) = &analog.sensor else {
+                return vec![low, high];
+            };
+            low.default_enabled = false;
+            let seconds = |v: f64, fallback: f64| {
+                let v = if v.is_finite() && v > 0.0 && v < 3600.0 {
+                    v
+                } else {
+                    fallback
+                };
+                Duration::from_secs_f64(v.max(skip8::MIN_PERIOD_ANALOG_S))
+            };
+            let min_period = seconds(s.min_period_s, skip8::MIN_PERIOD_ANALOG_S);
+            let sensor = ChannelInfo {
+                number: channel::SENSOR,
+                name: s.name.clone(),
+                unit: s.calibration.unit.clone(),
+                default_enabled: true,
+                min_period,
+                typical_period: seconds(s.typical_period_s, 0.1).max(min_period),
+                exclusive_with: vec![channel::LOW, channel::HIGH],
+                range: s.range,
+                uncertainty: None,
+            };
+            vec![sensor, low, high]
         }
     }
 }
@@ -174,8 +212,10 @@ impl Skip8Device {
                 ..Default::default()
             },
             descriptor,
-            channels: channels(kind),
+            channels: Vec::new(),
             kind,
+            analog: Analog::default(),
+            sensor_id: None,
             link: opened.link,
             shared,
             lock: tokio::sync::Mutex::new(()),
@@ -183,9 +223,12 @@ impl Skip8Device {
             collecting: false,
         };
         let init = async {
-            dev.command(cmd::INIT, &[]).await?;
+            dev.init().await?;
             if let Ok(p) = dev.command(cmd::GET_STATUS, &[]).await {
                 dev.info.firmware = skip8::parse_status_version(&p).ok();
+            }
+            if kind == Kind::Analog {
+                dev.identify().await;
             }
             Ok::<_, Error>(())
         };
@@ -194,10 +237,72 @@ impl Skip8Device {
             dev.reader.abort();
             return Err(e);
         }
+        dev.channels = channels(kind, &dev.analog);
         Ok(dev)
     }
 
+    async fn init(&self) -> Result<()> {
+        if self.kind != Kind::Analog {
+            return self.command(cmd::INIT, &[]).await.map(|_| ());
+        }
+        // Parameter 1: answer with an error while still powering up (older
+        // firmware ignores it).
+        for _ in 0..POWER_UP_RETRIES {
+            match self.request(cmd::INIT, &[1]).await? {
+                Err(status) if skip8::STATUS_POWERING_UP.contains(&status) => {
+                    tokio::time::sleep(POWER_UP_WAIT).await
+                }
+                answer => return accept(cmd::INIT, answer).map(|_| ()),
+            }
+        }
+        Err(Error::Timeout(
+            POWER_UP_WAIT * POWER_UP_RETRIES,
+            "Interface startet noch".into(),
+        ))
+    }
+
+    async fn read_sensor_id(&self) -> Result<u32> {
+        let p = self.command(cmd::GET_SENSOR_ID, &[]).await?;
+        skip8::parse_sensor_id(&p).map_err(|e| Error::Protocol(e.to_string()))
+    }
+
+    /// Factory calibration and plugged-in sensor. Anything missing or
+    /// unreadable only means that bare voltages are offered.
+    async fn identify(&mut self) {
+        let len = FactoryCalibration::LEN as u8;
+        if let Ok(p) = self.command(cmd::READ_LOCAL_NV_MEM, &[0, len]).await {
+            self.analog.factory = FactoryCalibration::parse(&p);
+        }
+        let id = match self.read_sensor_id().await {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::info!("Sensorerkennung nicht möglich: {e}");
+                return;
+            }
+        };
+        self.sensor_id = Some(id);
+        self.analog.sensor = if id < sensor::FIRST_WITH_MEMORY {
+            sensor::builtin(id)
+        } else {
+            let len = sensor::RECORD_LEN as u8;
+            match self.command(cmd::READ_REMOTE_NV_MEM, &[0, len]).await {
+                Ok(p) => SensorRecord::parse(&p)
+                    .map_err(|e| tracing::warn!("Sensorspeicher: {e}"))
+                    .ok(),
+                Err(e) => {
+                    tracing::warn!("Sensorspeicher nicht lesbar: {e}");
+                    None
+                }
+            }
+        }
+        .filter(SensorRecord::is_supported);
+    }
+
     async fn command(&self, command: u8, params: &[u8]) -> Result<Vec<u8>> {
+        accept(command, self.request(command, params).await?)
+    }
+
+    async fn request(&self, command: u8, params: &[u8]) -> Result<Answer> {
         let _guard = self.lock.lock().await;
         let (reply, rx) = oneshot::channel();
         *self.shared.pending.lock().unwrap() = Some((command, reply));
@@ -212,16 +317,12 @@ impl Skip8Device {
         let (reply, rx) = oneshot::channel();
         *self.shared.pending.lock().unwrap() = Some((packet[0], reply));
         self.link.send(&packet).await?;
-        self.await_reply(packet[0], rx).await
+        accept(packet[0], self.await_reply(packet[0], rx).await?)
     }
 
-    async fn await_reply(
-        &self,
-        command: u8,
-        rx: oneshot::Receiver<Result<Vec<u8>>>,
-    ) -> Result<Vec<u8>> {
+    async fn await_reply(&self, command: u8, rx: oneshot::Receiver<Answer>) -> Result<Answer> {
         match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
-            Ok(Ok(r)) => r,
+            Ok(Ok(r)) => Ok(r),
             Ok(Err(_)) => Err(Error::Closed),
             Err(_) => {
                 self.shared.pending.lock().unwrap().take();
@@ -232,6 +333,14 @@ impl Skip8Device {
             }
         }
     }
+}
+
+fn accept(command: u8, answer: Answer) -> Result<Vec<u8>> {
+    answer.map_err(|status| {
+        Error::Protocol(format!(
+            "Befehl 0x{command:02x} abgelehnt (Status 0x{status:02x})"
+        ))
+    })
 }
 
 #[async_trait]
@@ -258,15 +367,24 @@ impl Device for Skip8Device {
                 "dieses Interface misst nur einen Kanal".into(),
             ));
         }
-        let channel = channels[0];
+        let selected = channels[0];
         let period = self.resolve_period(config, &channels);
-        let conversion = match (self.kind, channel) {
-            (Kind::Thermometer, _) => Conversion::Celsius,
-            (Kind::Analog, 2) => Conversion::Volts(input::VIN),
-            (Kind::Analog, _) => Conversion::Volts(input::VIN_LOW),
+        let conversion = match self.kind {
+            Kind::Thermometer => Conversion::Celsius,
+            Kind::Motion => Conversion::Metres,
+            Kind::Analog => Conversion::Analog(self.analog.clone(), selected),
         };
-        if let Conversion::Volts(inp) = conversion {
-            self.command(cmd::SET_ANALOG_INPUT_CHANNEL, &[inp]).await?;
+        if self.kind == Kind::Analog {
+            // Never apply one sensor's calibration to another one.
+            if selected == channel::SENSOR && Some(self.read_sensor_id().await?) != self.sensor_id {
+                return Err(Error::Config(
+                    "der Sensor wurde gewechselt – bitte das Gerät trennen und neu verbinden"
+                        .into(),
+                ));
+            }
+            let input = self.analog.input(selected);
+            self.command(cmd::SET_ANALOG_INPUT_CHANNEL, &[input])
+                .await?;
         }
         let ticks_packet = skip8::set_period(period.as_secs_f64(), self.kind.tick_s());
         let ticks = u32::from_le_bytes(ticks_packet[1..5].try_into().unwrap());
@@ -275,7 +393,7 @@ impl Device for Skip8Device {
         let (tx, rx) = mpsc::channel(SAMPLE_CHANNEL_CAPACITY);
         *self.shared.sink.lock().unwrap() = Some(Sink {
             tx,
-            channel,
+            channel: selected,
             period_s: ticks as f64 * self.kind.tick_s(),
             index: 0,
             conversion,
@@ -317,6 +435,7 @@ mod usb {
     use super::*;
     use crate::hid::{self, Framing};
     use messbar_core::{Driver, TransportKind};
+    use messbar_proto::catalog;
 
     pub const DRIVER_ID: &str = "skip8-usb";
 
@@ -326,7 +445,8 @@ mod usb {
     fn kind(pid: u16) -> Option<Kind> {
         match pid {
             skip8::USB_PID_THERMOMETER => Some(Kind::Thermometer),
-            skip8::USB_PID_ANALOG => Some(Kind::Analog),
+            skip8::USB_PID_ANALOG | skip8::USB_PID_CHROMATOGRAPH => Some(Kind::Analog),
+            skip8::USB_PID_MOTION => Some(Kind::Motion),
             _ => None,
         }
     }
@@ -344,7 +464,12 @@ mod usb {
         async fn scan(&self, _timeout: Duration) -> Result<Vec<DeviceDescriptor>> {
             let found = hid::list(
                 skip8::USB_VID,
-                &[skip8::USB_PID_THERMOMETER, skip8::USB_PID_ANALOG],
+                &[
+                    skip8::USB_PID_THERMOMETER,
+                    skip8::USB_PID_ANALOG,
+                    skip8::USB_PID_MOTION,
+                    skip8::USB_PID_CHROMATOGRAPH,
+                ],
             )
             .await?;
             #[allow(unused_mut)]
@@ -361,11 +486,8 @@ mod usb {
             Ok(entries
                 .into_iter()
                 .filter_map(|(product_id, path, product)| {
-                    let k = kind(product_id)?;
-                    let fallback = match k {
-                        Kind::Thermometer => "USB-Thermometer",
-                        Kind::Analog => "USB-Analog-Interface",
-                    };
+                    kind(product_id)?;
+                    let fallback = catalog::find(skip8::USB_VID, product_id)?.name;
                     Some(DeviceDescriptor {
                         // product id in the address so `open` knows the kind
                         id: format!("{DRIVER_ID}:{product_id:04x}@{path}"),
@@ -420,7 +542,8 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use messbar_core::TransportKind;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use messbar_proto::skip8::input;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     /// Behaviour of the simulated interface.
     #[derive(Default)]
@@ -431,6 +554,14 @@ mod tests {
         silent: Vec<u8>,
         /// Raw values sent after `START_MEASUREMENTS`, up to three per packet.
         values: Vec<i16>,
+        /// 32-bit values of the motion detector, one per packet.
+        distances: Vec<i32>,
+        /// Identification number of the plugged-in sensor.
+        sensor_id: AtomicU32,
+        sensor_memory: Vec<u8>,
+        factory: Vec<u8>,
+        /// `INIT` is rejected this often with "powering up".
+        powering_up: AtomicU32,
     }
 
     struct FakeInterface {
@@ -449,6 +580,25 @@ mod tests {
         p
     }
 
+    /// Memory contents, split into as many packets as needed.
+    fn memory(command: u8, data: &[u8]) -> Vec<Vec<u8>> {
+        let mut bytes = vec![command];
+        bytes.extend_from_slice(data);
+        let n = bytes.chunks(7).count();
+        bytes
+            .chunks(7)
+            .enumerate()
+            .map(|(i, c)| {
+                let mut p = vec![0u8; skip8::PACKET_LEN];
+                p[0] = 0x40 | c.len() as u8;
+                p[0] |= if i == 0 { 0x08 } else { 0 };
+                p[0] |= if i + 1 == n { 0x10 } else { 0 };
+                p[1..1 + c.len()].copy_from_slice(c);
+                p
+            })
+            .collect()
+    }
+
     #[async_trait]
     impl PacketLink for FakeInterface {
         async fn send(&self, packet: &[u8]) -> Result<()> {
@@ -459,10 +609,34 @@ mod tests {
                 return Ok(());
             }
             let error = self.script.reject.contains(&c);
+            let stored = match c {
+                cmd::READ_REMOTE_NV_MEM => &self.script.sensor_memory,
+                cmd::READ_LOCAL_NV_MEM => &self.script.factory,
+                _ => &Vec::new(),
+            };
+            if !stored.is_empty() {
+                assert_eq!(p[1..3], [0, stored.len() as u8]);
+                for m in memory(c, stored) {
+                    self.to_host.send(m).await.unwrap();
+                }
+                return Ok(());
+            }
+            if c == cmd::INIT && self.script.powering_up.load(Ordering::SeqCst) > 0 {
+                self.script.powering_up.fetch_sub(1, Ordering::SeqCst);
+                self.to_host
+                    .send(reply(0x80, c, true, &[0x40]))
+                    .await
+                    .unwrap();
+                return Ok(());
+            }
             let r = match c {
                 cmd::INIT => reply(0x80, c, error, &[]),
                 // Firmware 1.21, BCD.
                 cmd::GET_STATUS => reply(0x40, c, error, &[0, 0x21, 0x01, 0]),
+                cmd::GET_SENSOR_ID if !error => {
+                    let id = self.script.sensor_id.load(Ordering::SeqCst);
+                    reply(0x40, c, false, &id.to_le_bytes())
+                }
                 _ => reply(0x40, c, error, &[if error { 0x31 } else { 0 }]),
             };
             self.to_host.send(r).await.unwrap();
@@ -472,6 +646,11 @@ mod tests {
                     for (j, v) in values.iter().enumerate() {
                         m[2 + 2 * j..4 + 2 * j].copy_from_slice(&v.to_le_bytes());
                     }
+                    self.to_host.send(m).await.unwrap();
+                }
+                for (i, v) in self.script.distances.iter().enumerate() {
+                    let mut m = vec![1, i as u8, 0, 0, 0, 0, 0, 0];
+                    m[2..6].copy_from_slice(&v.to_le_bytes());
                     self.to_host.send(m).await.unwrap();
                 }
             }
@@ -542,14 +721,20 @@ mod tests {
         };
         let (dev, fake) = open(Kind::Analog, script).await;
         let mut dev = dev.unwrap();
-        assert_eq!(fake.commands(), [cmd::INIT, cmd::GET_STATUS]);
+        let opening = [
+            cmd::INIT,
+            cmd::GET_STATUS,
+            cmd::READ_LOCAL_NV_MEM,
+            cmd::GET_SENSOR_ID,
+        ];
+        assert_eq!(fake.commands(), opening);
         assert_eq!(dev.info().firmware.as_deref(), Some("1.21"));
         assert_eq!(dev.info().name, "Testinterface");
 
         // Default channel: 0–5 V input.
         let mut rx = dev.start(&config(0.1, &[])).await.unwrap();
         assert_eq!(
-            fake.commands()[2..],
+            fake.commands()[opening.len()..],
             [
                 cmd::SET_ANALOG_INPUT_CHANNEL,
                 cmd::SET_MEASUREMENT_PERIOD,
@@ -603,6 +788,142 @@ mod tests {
         let e = dev.start(&config(0.1, &[1, 2])).await.unwrap_err();
         assert!(matches!(e, Error::Config(_)), "{e}");
         assert!(!fake.commands().contains(&cmd::START_MEASUREMENTS));
+    }
+
+    /// Sensor with memory: `y = 10 + 4·x` N, 0–5 V input.
+    fn force_sensor() -> Vec<u8> {
+        let mut p = vec![0u8; sensor::RECORD_LEN];
+        p[1] = 25;
+        p[8..13].copy_from_slice(b"Force");
+        p[44..48].copy_from_slice(&0.001f32.to_le_bytes());
+        p[48..52].copy_from_slice(&0.02f32.to_le_bytes());
+        p[57] = 14;
+        p[58] = 1;
+        p[63..67].copy_from_slice(&50.0f32.to_le_bytes());
+        p[70..74].copy_from_slice(&10.0f32.to_le_bytes());
+        p[74..78].copy_from_slice(&4.0f32.to_le_bytes());
+        p[82..85].copy_from_slice(b"(N)");
+        p[127] = p[..127].iter().fold(0, |a, b| a ^ b);
+        p
+    }
+
+    #[tokio::test]
+    async fn sensor_memory_gives_calibrated_default_channel() {
+        let script = Script {
+            sensor_id: 25.into(),
+            sensor_memory: force_sensor(),
+            values: vec![0],
+            ..Default::default()
+        };
+        let (dev, fake) = open(Kind::Analog, script).await;
+        let mut dev = dev.unwrap();
+        let c = &dev.channels()[0];
+        assert_eq!((c.name.as_str(), c.unit.as_str()), ("Force", "N"));
+        assert_eq!(c.min_period, Duration::from_millis(5), "Grenze des Geräts");
+        let mut rx = dev.start(&config(0.1, &[])).await.unwrap();
+        let s = collect(&mut rx, 1).await;
+        // Mid-scale is 2.5 V.
+        assert_eq!((s[0].channel, s[0].value), (channel::SENSOR, 20.0));
+
+        // Another sensor must not be measured with this calibration …
+        fake.script.sensor_id.store(30, Ordering::SeqCst);
+        let e = dev.start(&config(0.1, &[])).await.unwrap_err();
+        assert!(e.to_string().contains("gewechselt"), "{e}");
+        // … but the bare voltage does not depend on it.
+        dev.start(&config(0.1, &[channel::LOW])).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resistor_sensor_uses_builtin_table() {
+        let script = Script {
+            sensor_id: 11.into(), // ±30 V probe on the ±10 V input
+            values: vec![16384],
+            ..Default::default()
+        };
+        let (dev, fake) = open(Kind::Analog, script).await;
+        let mut dev = dev.unwrap();
+        assert!(!fake.commands().contains(&cmd::READ_REMOTE_NV_MEM));
+        let mut rx = dev.start(&config(0.1, &[])).await.unwrap();
+        assert_eq!(fake.packet(cmd::SET_ANALOG_INPUT_CHANNEL)[1], input::VIN);
+        assert_eq!(collect(&mut rx, 1).await[0].value, 15.0);
+    }
+
+    #[tokio::test]
+    async fn unreadable_sensor_falls_back_to_voltage() {
+        for script in [
+            Script {
+                reject: vec![cmd::GET_SENSOR_ID, cmd::READ_LOCAL_NV_MEM],
+                ..Default::default()
+            },
+            Script {
+                sensor_id: 25.into(),
+                sensor_memory: vec![0xff; sensor::RECORD_LEN],
+                ..Default::default()
+            },
+        ] {
+            let (dev, _) = open(Kind::Analog, script).await;
+            let dev = dev.unwrap();
+            let c = dev.channels();
+            assert_eq!(c.len(), 2);
+            assert!(c[0].default_enabled && c[0].unit == "V");
+        }
+    }
+
+    #[tokio::test]
+    async fn factory_calibration_is_applied() {
+        let mut factory = vec![0u8; FactoryCalibration::LEN];
+        factory[1] = 0x9C;
+        factory[6..8].copy_from_slice(&16384i16.to_be_bytes());
+        factory[8..12].copy_from_slice(&1.0f32.to_be_bytes());
+        factory[12..16].copy_from_slice(&1.0f32.to_be_bytes());
+        let script = Script {
+            factory,
+            values: vec![0],
+            ..Default::default()
+        };
+        let (dev, _) = open(Kind::Analog, script).await;
+        let mut rx = dev.unwrap().start(&config(0.1, &[])).await.unwrap();
+        assert_eq!(collect(&mut rx, 1).await[0].value, 3.75);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_while_the_interface_powers_up() {
+        let script = Script {
+            powering_up: 3.into(),
+            ..Default::default()
+        };
+        let (dev, fake) = open(Kind::Analog, script).await;
+        dev.unwrap();
+        assert_eq!(
+            fake.commands()[..5],
+            [cmd::INIT, cmd::INIT, cmd::INIT, cmd::INIT, cmd::GET_STATUS]
+        );
+        let script = Script {
+            powering_up: 1000.into(),
+            ..Default::default()
+        };
+        let (dev, _) = open(Kind::Analog, script).await;
+        assert!(matches!(dev.err().unwrap(), Error::Timeout(..)));
+    }
+
+    #[tokio::test]
+    async fn motion_detector_measures_distance() {
+        let script = Script {
+            distances: vec![400_000, 1_234_567],
+            ..Default::default()
+        };
+        let (dev, fake) = open(Kind::Motion, script).await;
+        let mut dev = dev.unwrap();
+        assert_eq!(dev.channels()[0].unit, "m");
+        let mut rx = dev.start(&config(0.001, &[])).await.unwrap();
+        // Shortest period is 20 ms.
+        assert_eq!(
+            fake.packet(cmd::SET_MEASUREMENT_PERIOD)[1..5],
+            [20, 0, 0, 0]
+        );
+        let s = collect(&mut rx, 2).await;
+        assert!((s[0].value - 0.4).abs() < 1e-9 && (s[1].value - 1.234567).abs() < 1e-9);
+        assert_eq!(s[1].index, 1);
     }
 
     #[tokio::test]

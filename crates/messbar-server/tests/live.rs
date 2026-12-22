@@ -20,6 +20,7 @@ async fn start() -> (Station, String) {
     let app = router(
         AppState {
             station: station.clone(),
+            store: None,
         },
         None,
     );

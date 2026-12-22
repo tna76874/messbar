@@ -34,6 +34,9 @@ enum Command {
         /// Oberfläche aus diesem Ordner statt der eingebauten liefern.
         #[arg(long)]
         web: Option<PathBuf>,
+        /// Ordner für gespeicherte Messungen und Kataloge (Standard: Datenordner des Benutzers).
+        #[arg(long, value_name = "ORDNER")]
+        daten: Option<PathBuf>,
         /// Keinen Browser öffnen.
         #[arg(long)]
         no_browser: bool,
@@ -103,11 +106,13 @@ async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyh
     match command.unwrap_or(Command::Serve {
         listen: "127.0.0.1:8080".parse().unwrap(),
         web: None,
+        daten: None,
         no_browser: false,
     }) {
         Command::Serve {
             listen,
             web,
+            daten,
             no_browser,
         } => {
             let addr = messbar_server::serve(
@@ -115,6 +120,7 @@ async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyh
                 messbar_server::Options {
                     listen,
                     web_dir: web,
+                    data_dir: daten,
                 },
             )
             .await?;

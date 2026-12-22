@@ -15,7 +15,8 @@ interface Status {
 type StationEvent =
   | ({ type: "status" } & Status)
   | { type: "samples"; data: SampleTuple[] }
-  | { type: "cleared" };
+  | { type: "cleared" }
+  | { type: "library" };
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(`api/${path}`, {
@@ -85,7 +86,8 @@ export class StationBackend extends Emitter implements Backend {
         if (e.data.length) this.emit({ type: "samples", data: e.data });
         break;
       case "cleared":
-        this.emit({ type: "cleared" });
+      case "library":
+        this.emit({ type: e.type });
         break;
     }
   }

@@ -5,11 +5,11 @@
 //! ```text
 //!  front-end (CLI / GUI / …)
 //!        │  messbar_core::{Registry, Driver, Device}
-//!  driver logic      gdx.rs, skip8.rs      (command sequencing, channels)
+//!  driver logic      gdx.rs, skip8.rs, cmdlist.rs, escbus.rs  (sequencing, channels)
 //!        │  link::PacketLink
 //!  diagnostics       trace.rs              (optional raw byte recording)
 //!        │
-//!  transports        hid.rs, ble.rs        (bytes in, bytes out)
+//!  transports        hid.rs, ldusb.rs, bulk.rs, serial.rs, ble.rs  (bytes in, bytes out)
 //!        │
 //!  codecs            messbar-proto        (pure encode/decode)
 //! ```
@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use messbar_core::{sim::SimDriver, Registry};
 
+pub mod cmdlist;
+pub mod escbus;
 pub mod external;
 pub mod gdx;
 pub mod link;
@@ -27,9 +29,13 @@ pub mod trace;
 #[cfg(feature = "ble")]
 pub mod ble;
 #[cfg(feature = "usb")]
+pub mod bulk;
+#[cfg(feature = "usb")]
 pub mod hid;
 #[cfg(all(feature = "usb", target_os = "linux"))]
 pub mod ldusb;
+#[cfg(feature = "serial")]
+pub mod serial;
 
 /// Registry with every driver compiled into this build.
 ///
@@ -41,7 +47,11 @@ pub fn default_registry(with_simulator: bool) -> Registry {
     {
         r.register(Arc::new(gdx::GdxUsbDriver));
         r.register(Arc::new(skip8::Skip8UsbDriver));
+        r.register(Arc::new(cmdlist::CmdListUsbDriver));
+        r.register(Arc::new(escbus::EscBusUsbDriver));
     }
+    #[cfg(feature = "serial")]
+    r.register(Arc::new(serial::SerialDriver));
     #[cfg(feature = "ble")]
     r.register(Arc::new(gdx::GdxBleDriver::default()));
     if with_simulator {

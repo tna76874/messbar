@@ -8,8 +8,17 @@
 //! * [`gdx`]   – framed command/response protocol of current wireless/USB
 //!   sensors (variable length packets, USB HID and BLE).
 //! * [`skip8`] – fixed 8-byte packet protocol of older USB-only interfaces.
+//! * [`cmdlist`] – text protocol of the oldest multi-channel interface
+//!   (USB and serial).
+//! * [`escbus`] – addressed commands to cascadable measuring modules.
+//! * [`sensor`] – identification and calibration of plug-in analog sensors.
+//! * [`catalog`] – all known USB ids, including devices not yet supported.
 
+pub mod catalog;
+pub mod cmdlist;
+pub mod escbus;
 pub mod gdx;
+pub mod sensor;
 pub mod skip8;
 
 /// Error produced while decoding.

@@ -61,7 +61,7 @@ wasm-bindgen-cli:
 	fi
 
 # ---- Bauen -----------------------------------------------------------------
-$(WASM_OUT): $(shell find crates/messbar-wasm crates/messbar-proto -type f) | check-tools wasm-bindgen-cli
+$(WASM_OUT): $(shell find crates/messbar-wasm crates/messbar-proto crates/messbar-import -type f) | check-tools wasm-bindgen-cli
 	@printf "$(Y)→ Baue Protokollmodul für den Browser (WebAssembly) …$(N)\n"
 	rustup target add wasm32-unknown-unknown >/dev/null 2>&1 || true
 	cargo build -p messbar-wasm --target wasm32-unknown-unknown --profile wasm
@@ -124,6 +124,20 @@ test: web/node_modules/.stamp $(WASM_OUT) ## Alle Tests und Prüfungen
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo test --workspace
 	cd web && npm run check && npm test
+
+# Headless Chromium: the Playwright shell (also from the pod image), else a
+# system browser. CHROME=/path/to/chrome overrides.
+PLAYWRIGHT_BROWSERS_PATH ?= $(HOME)/.cache/ms-playwright
+CHROME ?= $(firstword $(wildcard $(PLAYWRIGHT_BROWSERS_PATH)/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell $(HOME)/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell) $(shell command -v chromium chromium-browser google-chrome 2>/dev/null))
+
+.PHONY: e2e
+e2e: $(BIN) pages ## Oberfläche im Browser durchklicken lassen (Station und statische Seite; braucht Chromium)
+	@test -n "$(CHROME)" || { printf "$(R)Fehler:$(N) Chromium nicht gefunden. CHROME=/pfad/zu/chrome angeben oder: npx playwright install chromium-headless-shell\n" >&2; exit 1; }
+	cd web && npx tsx test/e2e/ui.e2e.ts $(abspath $(BIN)) "$(CHROME)" $(abspath $(TARGET_DIR))/e2e
+
+.PHONY: live
+live: ## Aktuellen Stand ansehen, ohne zu bauen: http://127.0.0.1:8090 (mit Demo-Gerät)
+	$(BIN) serve --demo --no-browser --listen 127.0.0.1:8090 --web web/dist
 
 .PHONY: fmt
 fmt: ## Code formatieren

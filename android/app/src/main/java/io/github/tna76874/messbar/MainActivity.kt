@@ -3,6 +3,7 @@ package io.github.tna76874.messbar
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,7 +12,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import android.widget.Toast
 import java.io.File
@@ -27,6 +32,7 @@ import kotlin.concurrent.thread
  */
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,19 +43,58 @@ class MainActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.webViewClient = WebViewClient()
+        web.webViewClient = object : WebViewClient() {
+            /** Links to other sites (vendors' descriptions) open in the browser. */
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (request.url.host == "127.0.0.1") return false
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
+                return true
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            /** "Datei öffnen" and "Katalog laden". */
+            override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams,
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                // The file types have no MIME type of their own: offer all files.
+                val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                return try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(pick, PICK_FILE)
+                    true
+                } catch (e: ActivityNotFoundException) {
+                    fileCallback = null
+                    false
+                }
+            }
+        }
         web.setDownloadListener { url, _, _, _, _ -> saveDownload(url) }
         setContentView(web)
 
         requestPermissionsIfNeeded()
 
-        val port = Native.start(0, true)
+        val port = Native.start(0, true, filesDir.absolutePath)
         if (port <= 0) {
             Toast.makeText(this, "Messstation konnte nicht starten", Toast.LENGTH_LONG).show()
             return
         }
         Bridge.usb.register()
         web.loadUrl("http://127.0.0.1:$port/")
+    }
+
+    @Deprecated("Activity result of the file chooser")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == PICK_FILE) {
+            fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            fileCallback = null
+        } else {
+            @Suppress("DEPRECATION")
+            super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -77,7 +122,7 @@ class MainActivity : Activity() {
     private fun saveDownload(url: String) {
         thread {
             val result = runCatching {
-                val bytes = URL(url).readBytes()
+                val bytes = if (url.startsWith("data:")) dataUrl(url) else URL(url).readBytes()
                 val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT).format(Date())
                 val diag = url.contains("/api/trace")
                 val name = if (diag) "messbar-diagnose-$stamp.txt" else "messung-$stamp.csv"
@@ -102,5 +147,17 @@ class MainActivity : Activity() {
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    /** Content of a data URL, percent-encoded or base64. */
+    private fun dataUrl(url: String): ByteArray {
+        val (head, body) = url.split(",", limit = 2)
+        // Uri.decode keeps '+' as it is, unlike URLDecoder.
+        val text = Uri.decode(body)
+        return if (head.endsWith(";base64")) Base64.decode(text, Base64.DEFAULT) else text.toByteArray()
+    }
+
+    private companion object {
+        const val PICK_FILE = 2
     }
 }

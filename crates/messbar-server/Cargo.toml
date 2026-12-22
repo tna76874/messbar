@@ -17,9 +17,10 @@ name = "messbar"
 path = "src/main.rs"
 
 [features]
-default = ["usb", "ble"]
+default = ["usb", "ble", "serial"]
 usb = ["messbar-drivers/usb"]
 ble = ["messbar-drivers/ble"]
+serial = ["messbar-drivers/serial"]
 ## Baut die Web-Oberfläche (web/dist) in das Programm ein: eine Datei läuft überall.
 embed = ["dep:rust-embed", "dep:mime_guess"]
 
@@ -38,6 +39,7 @@ serde_json = "1"
 rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
 open = "5"
+sha2 = "0.10"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

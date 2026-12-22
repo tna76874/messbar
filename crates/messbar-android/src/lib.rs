@@ -130,6 +130,7 @@ fn string(env: &mut JNIEnv, s: &JString) -> String {
 }
 
 /// Start the station on 127.0.0.1:`port` (0 = any). Returns the port, or -1.
+/// `data_dir`: the app's folder for saved recordings.
 /// Calling it again returns the port of the running station.
 #[no_mangle]
 pub extern "system" fn Java_io_github_tna76874_messbar_Native_start(
@@ -137,6 +138,7 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_start(
     _class: JClass,
     port: jint,
     demo: jboolean,
+    data_dir: JString,
 ) -> jint {
     if let Some(p) = PORT.get() {
         return *p as jint;
@@ -181,9 +183,11 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_start(
         registry.register(Arc::new(messbar_core::sim::SimDriver));
     }
     let addr = SocketAddr::from(([127, 0, 0, 1], port as u16));
+    let data_dir = string(&mut env, &data_dir);
     let opts = messbar_server::Options {
         listen: addr,
         web_dir: None,
+        data_dir: (!data_dir.is_empty()).then(|| data_dir.into()),
     };
     match rt.block_on(messbar_server::serve(registry, opts)) {
         Ok(a) => {

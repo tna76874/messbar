@@ -9,16 +9,21 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use messbar_core::{sim::SimDriver, Registry};
-use messbar_server::{router, AppState, Station};
+use messbar_server::{router, AppState, Station, Store};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 fn app() -> Router {
+    app_with(None)
+}
+
+fn app_with(store: Option<Arc<Store>>) -> Router {
     let mut registry = Registry::new();
     registry.register(Arc::new(SimDriver));
     router(
         AppState {
             station: Station::new(registry),
+            store,
         },
         None,
     )
@@ -202,4 +207,48 @@ async fn diagnostic_recording() {
         text.trim_end().ends_with("# Ende der Aufzeichnung"),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn library_round_trip() {
+    let dir = std::env::temp_dir().join(format!("messbar-api-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = app_with(Some(Arc::new(Store::open(&dir).unwrap())));
+    let post = |uri: &str, kind: &str, body: &'static [u8]| {
+        let req = Request::post(uri)
+            .header(header::CONTENT_TYPE, kind)
+            .body(Body::from(body))
+            .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    let uri = "/api/library?kind=messung&name=K%C3%BChlung&info=3%20Werte";
+    // A foreign page can send this one without asking: refused.
+    let r = post(uri, "text/plain", b"x").await;
+    assert_eq!(r.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let r = post(uri, "application/octet-stream", b"inhalt").await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let list = call(&app, "GET", "/api/library", None).await.json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["name"], "Kühlung");
+    assert_eq!(list[0]["info"], "3 Werte");
+    let path = format!("/api/library/{}", list[0]["id"].as_str().unwrap());
+    assert_eq!(call(&app, "GET", &path, None).await.body, b"inhalt");
+    let r = call(&app, "PATCH", &path, Some(json!({ "name": "Neu" }))).await;
+    assert_eq!(r.json()["name"], "Neu");
+    assert_eq!(
+        call(&app, "DELETE", &path, None).await.status,
+        StatusCode::OK
+    );
+    let r = call(&app, "GET", &path, None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(r.json()["error"].as_str().unwrap().contains("nicht mehr"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn station_without_folder_says_so() {
+    let r = call(&app(), "GET", "/api/library", None).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
 }

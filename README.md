@@ -11,6 +11,8 @@ die mitgelieferte Software keine Updates mehr gibt.
 | | |
 |---|---|
 | **Messen** | Live-Werte in großen Kacheln · Diagramm je Kanal · Messintervall wählbar · mehrere Kanäle gleichzeitig |
+| **Versuche** | Katalog mit rund 70 Versuchen: auswählen, Gerät anschließen, messen. Einstellungen macht Messbar |
+| **Dateien** | Projektdateien anderer Messprogramme öffnen: Diagramme, Tabelle, CSV |
 | **Export** | CSV für Tabellenkalkulation (deutsch: Semikolon/Dezimalkomma, oder international) |
 | **Geräte** | USB und Bluetooth LE, siehe [Kompatibilität](docs/KOMPATIBILITAET.md) · Demo-Gerät ohne Hardware |
 | **Plattformen** | Linux (x86_64, arm64/Raspberry Pi), Windows, macOS, Android 8+, Browser (Chrome/Edge/Chromebook) |
@@ -44,6 +46,30 @@ make list        # Geräte auflisten
 
 Ohne Rust/Node auf dem Rechner: `./dmake build` baut alles in einem Container
 (Docker oder Podman).
+
+### Versuche
+
+*Versuche* führt in drei Schritten durch eine Messung und zeigt für das
+gewählte Messgerät eine Zeichnung, welcher Stecker wohin gehört. Messbar
+enthält dazu eigene Anleitungen, aber keine Beispieldateien anderer Hersteller
+und keine Links darauf. Wer eine Sammlung von Beispielmessungen hat, nimmt sie
+unten auf der Seite mit *Katalog laden* auf (eine `.mbkatalog`-Datei, Aufbau in
+`web/src/katalog/paket.ts`).
+
+### Speichern
+
+*Speichern* legt eine Messung mit Namen und Uhrzeit unter *Gespeichert* ab.
+Dort lassen sich auch geöffnete Projektdateien und Kataloge finden, umbenennen,
+löschen und *Als Datei* weitergeben (`.messbar`, JSON).
+
+* **Messstation und Android-App:** auf dem Gerät, das misst. Alle verbundenen
+  Browser sehen dieselbe Liste. Ordner: `~/.local/share/messbar` (Linux),
+  `~/Library/Application Support/messbar` (macOS), `%APPDATA%\messbar`
+  (Windows) oder `messbar serve --daten <ORDNER>`.
+* **Statische Seite:** in der Datenbank des Browsers.
+
+Ist die Station mit `--listen 0.0.0.0:…` im Netz freigegeben, kann jeder im
+selben Netz Gespeichertes sehen, umbenennen und löschen.
 
 ### Kommandozeile
 
@@ -85,6 +111,7 @@ crates/
   messbar-proto    Geräteprotokolle, rein (ohne Ein-/Ausgabe), gut testbar
   messbar-core     Gerätemodell, Treiber-Schnittstelle, Aufzeichnung, CSV, Simulator
   messbar-drivers  USB-HID, Linux-ldusb, Bluetooth LE, „externe“ Geräte (Android)
+  messbar-import   Liest Projektdateien anderer Messprogramme
   messbar-server   Programm `messbar`: Messstation (HTTP + WebSocket) und CLI
   messbar-wasm     Protokoll-Sitzungen für den Browser (WebAssembly)
   messbar-android  JNI-Brücke für die Android-App
@@ -100,6 +127,8 @@ Protokollnotizen: [docs/PROTOKOLLE.md](docs/PROTOKOLLE.md)
 
 ```sh
 make test        # Rust (fmt, clippy, Tests) + Oberfläche
+make e2e         # Oberfläche in Chromium durchklicken lassen (Bildschirmfotos in target/e2e)
+make live        # gebauten Stand ansehen: http://127.0.0.1:8090
 make dev         # Oberfläche mit Live-Neuladen (Station muss laufen)
 make pages       # statische Seite bauen
 make android     # APK (oder ./dmake android)

@@ -64,6 +64,7 @@ export class BrowserBackend extends Emitter implements Backend {
   private demo?: DemoDevice;
   private writing: Promise<void> = Promise.resolve();
   private timer?: number;
+  private descriptor?: Connected["descriptor"];
   private opened?: { resolve: () => void; reject: (e: Error) => void };
   private trace = new Trace();
 
@@ -98,11 +99,15 @@ export class BrowserBackend extends Emitter implements Backend {
       if (!kind) throw new Error("Dieses Gerät wird nicht unterstützt");
       if (!dev.opened) await dev.open();
       this.session = new Session(kind);
+      const pid = dev.productId.toString(16).padStart(4, "0");
+      this.descriptor = { id: `web:${pid}@`, driver: kind.startsWith("skip8") ? "skip8-usb" : kind, transport: "usb" };
       dev.addEventListener("inputreport", (e: HIDInputReportEvent) =>
         this.receive(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength)),
       );
+      // Normally 0 (no report ids); use what the device declares.
+      const reportId = dev.collections[0]?.outputReports?.[0]?.reportId ?? 0;
       this.link = {
-        write: (d) => dev.sendReport(0, d),
+        write: (d) => dev.sendReport(reportId, d),
         close: () => dev.close(),
       };
     } else if (target === "bluetooth") {
@@ -116,6 +121,7 @@ export class BrowserBackend extends Emitter implements Backend {
       const cmd = await service.getCharacteristic(BLE_COMMAND);
       const resp = await service.getCharacteristic(BLE_RESPONSE);
       this.session = new Session("gdx-ble");
+      this.descriptor = { id: "web:ble", driver: "gdx-ble", transport: "bluetooth" };
       resp.addEventListener("characteristicvaluechanged", () => {
         const v = resp.value!;
         this.receive(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
@@ -174,7 +180,7 @@ export class BrowserBackend extends Emitter implements Backend {
     for (const e of JSON.parse(json) as WasmEvent[]) {
       switch (e.type) {
         case "opened":
-          this.emit({ type: "connected", device: { info: e.info, channels: e.channels } });
+          this.emit({ type: "connected", device: { descriptor: this.descriptor, info: e.info, channels: e.channels } });
           this.opened?.resolve();
           this.opened = undefined;
           break;

@@ -323,7 +323,7 @@ impl Session {
                                 let v = if self.transport == Transport::Skip8Thermometer {
                                     skip8::thermometer_celsius(r)
                                 } else {
-                                    skip8::analog_volts(r, inp)
+                                    skip8::analog_volts(r as f64, inp)
                                 };
                                 (ch, v)
                             })
@@ -335,6 +335,7 @@ impl Session {
                     command,
                     error,
                     payload,
+                    ..
                 }) => {
                     let ok = self
                         .in_flight

@@ -4,6 +4,7 @@ members = [
     "crates/messbar-core",
     "crates/messbar-proto",
     "crates/messbar-drivers",
+    "crates/messbar-import",
     "crates/messbar-server",
     "crates/messbar-wasm",
     "crates/messbar-android",
@@ -12,7 +13,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tna76874/messbar"
 homepage = "https://tna76874.github.io/messbar/"
@@ -20,6 +21,7 @@ homepage = "https://tna76874.github.io/messbar/"
 [workspace.dependencies]
 messbar-core = { path = "crates/messbar-core" }
 messbar-proto = { path = "crates/messbar-proto" }
+messbar-import = { path = "crates/messbar-import" }
 messbar-drivers = { path = "crates/messbar-drivers", default-features = false }
 async-trait = "0.1"
 thiserror = "2"

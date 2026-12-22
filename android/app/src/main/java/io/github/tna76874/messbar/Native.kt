@@ -6,8 +6,8 @@ object Native {
         System.loadLibrary("messbar")
     }
 
-    /** Starts the station on 127.0.0.1; returns the port or -1. */
-    external fun start(port: Int, demo: Boolean): Int
+    /** Starts the station on 127.0.0.1; returns the port or -1. Saves to [dataDir]. */
+    external fun start(port: Int, demo: Boolean, dataDir: String): Int
 
     /** A supported device is available. For BLE vendor/product are ignored. */
     external fun attach(handle: Long, vendorId: Int, productId: Int, ble: Boolean, name: String): Boolean

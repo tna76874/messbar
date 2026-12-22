@@ -48,6 +48,8 @@ pub enum Event {
         data: Vec<(u8, u64, f64, f64)>,
     },
     Cleared,
+    /// The library changed: lists have to be read again.
+    Library,
 }
 
 enum Cmd {
@@ -85,6 +87,10 @@ impl Station {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+
+    pub fn library_changed(&self) {
+        let _ = self.events.send(Event::Library);
     }
 
     pub fn status(&self) -> Status {
@@ -149,6 +155,16 @@ impl Station {
         self.call(Cmd::Stop).await
     }
 
+    fn send_batch(&self, batch: &mut Vec<(u8, u64, f64, f64)>) {
+        if !batch.is_empty() {
+            let _ = self.events.send(Event::Samples {
+                data: std::mem::take(batch),
+            });
+            let rows = self.recording.lock().unwrap().len();
+            self.status.write().unwrap().rows = rows;
+        }
+    }
+
     fn update(&self, f: impl FnOnce(&mut Status)) {
         let status = {
             let mut s = self.status.write().unwrap();
@@ -184,6 +200,8 @@ async fn actor(st: Station, mut rx: mpsc::Receiver<Cmd>) {
         tokio::select! {
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
+                // Values of the old run must not follow the "cleared" of a new one.
+                st.send_batch(&mut batch);
                 handle(&st, cmd, &mut device, &mut stream).await;
             }
             sample = next_sample(&mut stream) => match sample {
@@ -198,11 +216,7 @@ async fn actor(st: Station, mut rx: mpsc::Receiver<Cmd>) {
                 }
             },
             _ = flush.tick() => {
-                if !batch.is_empty() {
-                    let _ = st.events.send(Event::Samples { data: std::mem::take(&mut batch) });
-                    let rows = st.recording.lock().unwrap().len();
-                    st.status.write().unwrap().rows = rows;
-                }
+                st.send_batch(&mut batch);
             }
         }
     }

@@ -18,10 +18,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use messbar_core::{Device, DeviceDescriptor, Driver, Error, Result, TransportKind};
-use messbar_proto::{gdx, skip8};
+use messbar_proto::{escbus, gdx, skip8};
 use tokio::sync::mpsc;
 
 use crate::link::{OpenLink, PacketLink, INCOMING_CAPACITY};
+use crate::skip8::{Kind, Skip8Device};
 
 pub const DRIVER_ID: &str = "ext";
 
@@ -48,18 +49,26 @@ pub enum Protocol {
     Skip8Thermometer,
     /// 8-byte protocol, analog interface.
     Skip8Analog,
+    /// 8-byte protocol, motion detector.
+    Skip8Motion,
+    /// Cascadable modules, USB reports of the given size.
+    EscBus { report_len: usize },
 }
 
 impl Protocol {
     /// Pick the protocol from USB ids, if supported.
     pub fn from_usb(vendor_id: u16, product_id: u16) -> Option<Self> {
+        if vendor_id == escbus::USB_VID {
+            return escbus::report_len(product_id).map(|report_len| Self::EscBus { report_len });
+        }
         if vendor_id != gdx::USB_VID {
             return None;
         }
         match product_id {
             gdx::USB_PID => Some(Self::GdxUsb),
             skip8::USB_PID_THERMOMETER => Some(Self::Skip8Thermometer),
-            skip8::USB_PID_ANALOG => Some(Self::Skip8Analog),
+            skip8::USB_PID_ANALOG | skip8::USB_PID_CHROMATOGRAPH => Some(Self::Skip8Analog),
+            skip8::USB_PID_MOTION => Some(Self::Skip8Motion),
             _ => None,
         }
     }
@@ -161,7 +170,10 @@ impl PacketLink for ExternalLink {
                     self.bridge.write(self.handle, part)?;
                 }
             }
-            Protocol::Skip8Thermometer | Protocol::Skip8Analog => {
+            Protocol::Skip8Thermometer
+            | Protocol::Skip8Analog
+            | Protocol::Skip8Motion
+            | Protocol::EscBus { .. } => {
                 self.bridge.write(self.handle, packet)?;
             }
         }
@@ -242,14 +254,17 @@ impl Driver for ExternalDriver {
             Protocol::GdxUsb | Protocol::GdxBle => {
                 Box::new(crate::gdx::GdxDevice::open(d.clone(), opened).await?)
             }
-            Protocol::Skip8Thermometer => Box::new(
-                crate::skip8::Skip8Device::open(d.clone(), crate::skip8::Kind::Thermometer, opened)
-                    .await?,
+            Protocol::EscBus { report_len } => Box::new(
+                crate::escbus::EscBusDevice::open(d.clone(), Some(report_len), opened).await?,
             ),
-            Protocol::Skip8Analog => Box::new(
-                crate::skip8::Skip8Device::open(d.clone(), crate::skip8::Kind::Analog, opened)
-                    .await?,
-            ),
+            Protocol::Skip8Thermometer | Protocol::Skip8Analog | Protocol::Skip8Motion => {
+                let kind = match protocol {
+                    Protocol::Skip8Thermometer => Kind::Thermometer,
+                    Protocol::Skip8Motion => Kind::Motion,
+                    _ => Kind::Analog,
+                };
+                Box::new(Skip8Device::open(d.clone(), kind, opened).await?)
+            }
         };
         Ok(dev)
     }

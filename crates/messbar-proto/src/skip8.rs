@@ -1,5 +1,5 @@
 //! Fixed 8-byte packet protocol of older USB-only interfaces
-//! (single-channel analog interface, USB thermometer, …).
+//! (single-channel analog interface, USB thermometer, motion detector).
 //!
 //! # Host → device
 //!
@@ -19,7 +19,10 @@
 //!
 //! Response header bits: `0x20` error, `0x10` last packet, `0x08` first
 //! packet, `0x07` number of payload bytes (including the echoed command id
-//! in the first packet).
+//! in the first packet). [`Assembler`] joins multi-packet responses.
+//!
+//! The motion detector sends one signed 32-bit value (micrometres) per
+//! packet instead of 16-bit values, see [`decode_motion`].
 
 use crate::{err, DecodeError, Reader};
 
@@ -28,7 +31,9 @@ pub const USB_VID: u16 = 0x08F7;
 pub const USB_PID_THERMOMETER: u16 = 0x0002;
 /// Single-channel analog sensor interface.
 pub const USB_PID_ANALOG: u16 = 0x0003;
-/// Ultrasonic motion detector (different measurement format, not yet supported).
+/// Chromatograph, behaves like the analog interface.
+pub const USB_PID_CHROMATOGRAPH: u16 = 0x0007;
+/// Ultrasonic motion detector (different measurement format).
 pub const USB_PID_MOTION: u16 = 0x0004;
 
 pub const PACKET_LEN: usize = 8;
@@ -62,6 +67,7 @@ const KIND_MEAS: u8 = 0x00;
 const KIND_RESP: u8 = 0x40;
 const KIND_INIT_RESP: u8 = 0x80;
 const RESP_ERROR: u8 = 0x20;
+const RESP_LAST: u8 = 0x10;
 const RESP_FIRST: u8 = 0x08;
 const RESP_NUMBYTES: u8 = 0x07;
 
@@ -69,10 +75,17 @@ const RESP_NUMBYTES: u8 = 0x07;
 pub const TICK_ANALOG_S: f64 = 0.001;
 /// Measurement tick of the thermometer.
 pub const TICK_THERMOMETER_S: f64 = 0.000128;
+/// Measurement tick of the motion detector.
+pub const TICK_MOTION_S: f64 = 0.001;
+/// Minimum period of the motion detector.
+pub const MIN_PERIOD_MOTION_S: f64 = 0.02;
 /// Minimum period of the analog interface.
 pub const MIN_PERIOD_ANALOG_S: f64 = 0.005;
 /// Minimum period of the thermometer (≈ 0.5 s, multiple of its tick).
 pub const MIN_PERIOD_THERMOMETER_S: f64 = 0.499_968;
+
+/// Status codes of a rejected `INIT` while the interface is still powering up.
+pub const STATUS_POWERING_UP: [u8; 2] = [0x40, 0x41];
 
 /// Build an 8-byte command packet.
 pub fn encode_command(command: u8, params: &[u8]) -> [u8; PACKET_LEN] {
@@ -97,10 +110,13 @@ pub enum Incoming {
     Response {
         command: u8,
         error: bool,
+        /// No continuation packets follow.
+        last: bool,
         payload: Vec<u8>,
     },
     /// Continuation packet of a multi-packet response.
     Continuation {
+        last: bool,
         payload: Vec<u8>,
     },
     Notification(Vec<u8>),
@@ -132,16 +148,99 @@ pub fn decode(packet: &[u8]) -> Result<Incoming, DecodeError> {
                 Ok(Incoming::Response {
                     command: packet[1],
                     error: h & RESP_ERROR != 0,
+                    last: h & RESP_LAST != 0,
                     payload,
                 })
             } else {
                 Ok(Incoming::Continuation {
+                    last: h & RESP_LAST != 0,
                     payload: packet[1..1 + n].to_vec(),
                 })
             }
         }
         _ => Ok(Incoming::Notification(packet.to_vec())),
     }
+}
+
+/// A complete command response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub command: u8,
+    /// Payload, or the status code of a rejected command.
+    pub result: Result<Vec<u8>, u8>,
+}
+
+/// Joins the packets of a response (memory reads span many packets).
+#[derive(Debug, Default)]
+pub struct Assembler {
+    partial: Option<(u8, Vec<u8>)>,
+}
+
+impl Assembler {
+    /// Longest response: 128 bytes of sensor memory.
+    const MAX: usize = 256;
+
+    /// Feed one response packet, get the reply once it is complete.
+    /// Measurements and notifications are ignored.
+    pub fn push(&mut self, packet: Incoming) -> Option<Reply> {
+        let last = match packet {
+            Incoming::Response {
+                command,
+                error: true,
+                payload,
+                ..
+            } => {
+                self.partial = None;
+                return Some(Reply {
+                    command,
+                    result: Err(payload.first().copied().unwrap_or(0)),
+                });
+            }
+            Incoming::Response {
+                command,
+                last,
+                payload,
+                ..
+            } => {
+                self.partial = Some((command, payload));
+                last
+            }
+            Incoming::Continuation { last, payload } => {
+                let (_, data) = self.partial.as_mut()?;
+                data.extend_from_slice(&payload);
+                if data.len() > Self::MAX {
+                    self.partial = None;
+                    return None;
+                }
+                last
+            }
+            _ => return None,
+        };
+        if !last {
+            return None;
+        }
+        let (command, data) = self.partial.take()?;
+        Some(Reply {
+            command,
+            result: Ok(data),
+        })
+    }
+}
+
+/// Measurement packet of the motion detector: distance in metres.
+/// `None` for all other packets.
+pub fn decode_motion(packet: &[u8]) -> Option<f64> {
+    if packet.len() < PACKET_LEN || packet[0] & KIND_MASK != KIND_MEAS || packet[0] == 0 {
+        return None;
+    }
+    Reader(packet).i32(2).ok().map(|um| um as f64 * 1e-6)
+}
+
+/// Sensor identification number from a `GET_SENSOR_ID` payload; values
+/// outside the valid range mean "not identified".
+pub fn parse_sensor_id(payload: &[u8]) -> Result<u32, DecodeError> {
+    let id = Reader(payload).u32(0)?;
+    Ok(if id > 255 { 0 } else { id })
 }
 
 /// Firmware version from a `GET_STATUS` response payload (BCD encoded).
@@ -157,11 +256,11 @@ pub fn thermometer_celsius(raw: i16) -> f64 {
 }
 
 /// Analog interface: raw value to volts for the selected input.
-pub fn analog_volts(raw: i16, input: u8) -> f64 {
+pub fn analog_volts(raw: f64, input: u8) -> f64 {
     if input == input::VIN {
-        raw as f64 * (10.0 / 32768.0)
+        raw * (10.0 / 32768.0)
     } else {
-        raw as f64 * (2.5 / 32768.0) + 2.5
+        raw * (2.5 / 32768.0) + 2.5
     }
 }
 
@@ -191,6 +290,7 @@ mod tests {
             Incoming::Response {
                 command: cmd::INIT,
                 error: false,
+                last: true,
                 payload: vec![0]
             }
         );
@@ -211,6 +311,40 @@ mod tests {
     }
 
     #[test]
+    fn joins_multi_packet_responses() {
+        let mut a = Assembler::default();
+        let c = cmd::READ_REMOTE_NV_MEM;
+        let mut push = |p: [u8; 8]| a.push(decode(&p).unwrap());
+        // A continuation without a beginning is dropped.
+        assert_eq!(push([0x40 | 0x10 | 1, 9, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(push([0x40 | 0x08 | 7, c, 1, 2, 3, 4, 5, 6]), None);
+        // Measurements may arrive in between.
+        assert_eq!(push([1, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(
+            push([0x40 | 0x10 | 2, 7, 8, 0, 0, 0, 0, 0]),
+            Some(Reply {
+                command: c,
+                result: Ok(vec![1, 2, 3, 4, 5, 6, 7, 8])
+            })
+        );
+        assert_eq!(
+            push([0x7a, c, 0x31, 0, 0, 0, 0, 0]),
+            Some(Reply {
+                command: c,
+                result: Err(0x31)
+            })
+        );
+    }
+
+    #[test]
+    fn motion_values_are_micrometres() {
+        let mut p = [1, 5, 0, 0, 0, 0, 0, 0];
+        p[2..6].copy_from_slice(&1_234_567i32.to_le_bytes());
+        assert!((decode_motion(&p).unwrap() - 1.234567).abs() < 1e-12);
+        assert_eq!(decode_motion(&[0x5a, 0x18, 0, 0, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
     fn status_version_is_bcd() {
         assert_eq!(
             parse_status_version(&[0, 0x21, 0x01, 0, 0]).unwrap(),
@@ -220,8 +354,8 @@ mod tests {
 
     #[test]
     fn voltage_conversion() {
-        assert!((analog_volts(0, input::VIN_LOW) - 2.5).abs() < 1e-12);
-        assert!((analog_volts(-32768, input::VIN_LOW)).abs() < 1e-12);
-        assert!((analog_volts(16384, input::VIN) - 5.0).abs() < 1e-12);
+        assert!((analog_volts(0.0, input::VIN_LOW) - 2.5).abs() < 1e-12);
+        assert!((analog_volts(-32768.0, input::VIN_LOW)).abs() < 1e-12);
+        assert!((analog_volts(16384.0, input::VIN) - 5.0).abs() < 1e-12);
     }
 }

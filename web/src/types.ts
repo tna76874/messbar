@@ -33,6 +33,8 @@ export interface ChannelInfo {
 }
 
 export interface Connected {
+  /** Where it was found; the static page and the demo have none. */
+  descriptor?: Pick<DeviceDescriptor, "id" | "driver" | "transport">;
   info: DeviceInfo;
   channels: ChannelInfo[];
 }
@@ -51,6 +53,8 @@ export type BackendEvent =
   | { type: "running"; running: boolean; channels: number[]; period: number | null }
   | { type: "samples"; data: SampleTuple[] }
   | { type: "cleared" }
+  /** The library changed. */
+  | { type: "library" }
   | { type: "error"; message: string }
   /** Diagnostic recording of the raw device traffic switched on or off. */
   | { type: "trace"; active: boolean };

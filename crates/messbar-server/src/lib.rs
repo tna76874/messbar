@@ -12,17 +12,22 @@
 //! | `GET  /api/export.csv?format=de` | current recording as CSV                  |
 //! | `GET  /api/trace`         | diagnostic recording of the raw device traffic   |
 //! | `POST /api/trace`         | `{ "active": true }` starts it, `false` ends it  |
+//! | `GET  /api/library`       | saved recordings, project files and catalogues    |
+//! | `POST /api/library?kind=&name=&info=` | store the body (`application/octet-stream`) |
+//! | `GET, PATCH, DELETE /api/library/{id}` | content, `{ "name": "…" }`, delete  |
 //! | `GET  /api/live` (WebSocket) | status + live samples, see [`station::Event`] |
 //!
 //! Everything else is the web UI (embedded or from a directory).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -32,20 +37,26 @@ use serde_json::json;
 
 mod assets;
 pub mod station;
+pub mod store;
 mod trace_log;
 
 pub use station::Station;
+pub use store::Store;
 pub use trace_log::TraceLayer;
 
 #[derive(Clone)]
 pub struct AppState {
     pub station: Station,
+    /// `None`: no folder to write to, the station works without library.
+    pub store: Option<Arc<Store>>,
 }
 
 pub struct Options {
     pub listen: SocketAddr,
     /// Serve the web UI from this directory instead of the embedded copy.
     pub web_dir: Option<PathBuf>,
+    /// Folder for the library, `None` for the user's standard folder.
+    pub data_dir: Option<PathBuf>,
 }
 
 pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
@@ -58,6 +69,14 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/start", post(start))
         .route("/stop", post(stop))
         .route("/export.csv", get(export))
+        .route("/library", get(library_list).post(library_add))
+        .route(
+            "/library/{id}",
+            get(library_read)
+                .patch(library_rename)
+                .delete(library_delete),
+        )
+        .layer(DefaultBodyLimit::max(store::MAX_FILE))
         .route("/trace", get(trace_text).post(trace_set))
         .route("/live", get(live));
     Router::new()
@@ -68,8 +87,18 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
 
 /// Bind and serve until Ctrl+C.
 pub async fn serve(registry: Registry, opt: Options) -> anyhow::Result<SocketAddr> {
+    let store = match opt.data_dir.or_else(store::default_dir) {
+        Some(dir) => Store::open(&dir)
+            .map_err(|e| tracing::warn!("Kein Speichern möglich, {}: {e}", dir.display()))
+            .ok(),
+        None => None,
+    };
+    if let Some(s) = &store {
+        tracing::info!("Gespeichertes liegt in {}", s.dir().display());
+    }
     let state = AppState {
         station: Station::new(registry),
+        store: store.map(Arc::new),
     };
     let listener = tokio::net::TcpListener::bind(opt.listen).await?;
     let addr = listener.local_addr()?;
@@ -222,6 +251,113 @@ async fn trace_text() -> impl IntoResponse {
         ],
         messbar_drivers::trace::text(),
     )
+}
+
+impl From<store::StoreError> for ApiError {
+    fn from(e: store::StoreError) -> Self {
+        use store::StoreError::*;
+        match e {
+            NotFound => ApiError(
+                StatusCode::NOT_FOUND,
+                "Dieser Eintrag ist nicht mehr vorhanden.".into(),
+            ),
+            Rejected(why) => ApiError(StatusCode::BAD_REQUEST, why.into()),
+            Io(e) => ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Speichern oder Lesen fehlgeschlagen: {e}"),
+            ),
+        }
+    }
+}
+
+/// Run a library operation outside the async threads.
+async fn with_store<T: Send + 'static>(
+    st: &AppState,
+    f: impl FnOnce(&Store) -> Result<T, store::StoreError> + Send + 'static,
+) -> ApiResult<T> {
+    let store = st.store.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Diese Station kann nichts speichern: kein Ordner verfügbar.".into(),
+        )
+    })?;
+    let r = tokio::task::spawn_blocking(move || f(&store))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(r?)
+}
+
+async fn library_list(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(with_store(&st, |s| s.list()).await?))
+}
+
+#[derive(Deserialize)]
+struct AddQuery {
+    kind: store::Kind,
+    name: String,
+    #[serde(default)]
+    info: String,
+}
+
+async fn library_add(
+    State(st): State<AppState>,
+    Query(q): Query<AddQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<impl IntoResponse> {
+    // Foreign web pages can only send simple content types without asking.
+    if headers.get(header::CONTENT_TYPE).map(|v| v.as_bytes()) != Some(b"application/octet-stream")
+    {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "application/octet-stream erwartet".into(),
+        ));
+    }
+    let e = with_store(&st, move |s| s.add(q.kind, &q.name, &q.info, &body)).await?;
+    st.station.library_changed();
+    Ok(Json(e))
+}
+
+async fn library_read(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let (_, data) = with_store(&st, move |s| s.read(&id)).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            // The id is the checksum: the content never changes.
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
+        ],
+        data,
+    ))
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    name: String,
+}
+
+async fn library_rename(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(b): Json<RenameBody>,
+) -> ApiResult<impl IntoResponse> {
+    let e = with_store(&st, move |s| s.rename(&id, &b.name)).await?;
+    st.station.library_changed();
+    Ok(Json(e))
+}
+
+async fn library_delete(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    with_store(&st, move |s| s.delete(&id)).await?;
+    st.station.library_changed();
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn live(State(st): State<AppState>, ws: WebSocketUpgrade) -> impl IntoResponse {

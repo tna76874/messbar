@@ -39,9 +39,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # wasm-bindgen-cli must match the wasm-bindgen version in Cargo.lock.
+      - id: wasm-bindgen
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/version = |"/,""); print}' Cargo.lock)" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen-cli
+          tool: wasm-bindgen-cli@${{ steps.wasm-bindgen.outputs.version }}
       - name: WebAssembly
         run: |
           cargo build -p messbar-wasm --target wasm32-unknown-unknown --profile wasm
@@ -54,6 +57,20 @@ jobs:
           npm test
           npm run build
           npm run build:pages
+      # Browser tests of the UI: station with the demo device and the static
+      # page, in the Chrome preinstalled on the runner (make e2e).
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev pkg-config
+      - run: cargo build --release -p messbar-server --features embed
+      - name: Browser tests
+        working-directory: web
+        run: npx tsx test/e2e/ui.e2e.ts ../target/release/messbar "$(command -v google-chrome)" ../target/e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: target/e2e/*.png
+          if-no-files-found: ignore
 
   android:
     runs-on: ubuntu-latest

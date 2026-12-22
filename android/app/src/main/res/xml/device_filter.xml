@@ -1,7 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- vendor 0x08F7: 0x0010 framed protocol, 0x0002 thermometer, 0x0003 analog interface -->
+    <!-- vendor 0x08F7: 0x0010 framed protocol, 0x0002 thermometer, 0x0003 analog interface,
+         0x0004 motion detector, 0x0007 chromatograph -->
     <usb-device vendor-id="2295" product-id="16" />
     <usb-device vendor-id="2295" product-id="2" />
     <usb-device vendor-id="2295" product-id="3" />
+    <usb-device vendor-id="2295" product-id="4" />
+    <usb-device vendor-id="2295" product-id="7" />
+    <!-- vendor 0x0F11: cascadable measuring modules -->
+    <usb-device vendor-id="3857" product-id="4096" />
+    <usb-device vendor-id="3857" product-id="4097" />
+    <usb-device vendor-id="3857" product-id="4113" />
+    <usb-device vendor-id="3857" product-id="4128" />
+    <usb-device vendor-id="3857" product-id="4129" />
+    <usb-device vendor-id="3857" product-id="4224" />
+    <usb-device vendor-id="3857" product-id="4240" />
+    <usb-device vendor-id="3857" product-id="4256" />
+    <usb-device vendor-id="3857" product-id="4272" />
 </resources>
