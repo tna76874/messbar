@@ -14,7 +14,8 @@ import { DATEITYPEN, ProjektAnsicht } from "./projekt-ui.ts";
 import { type Ablage, BrowserAblage, type Eintrag, StationAblage } from "./sammlung/ablage.ts";
 import { schreibeMessung, tabelleAus, zeitText } from "./sammlung/messung.ts";
 import { SammlungAnsicht } from "./sammlung/sammlung-ui.ts";
-import { type Connected, type DeviceDescriptor, label } from "./types.ts";
+import { type ChannelInfo, type Connected, type DeviceDescriptor, label, type Verbund } from "./types.ts";
+import { VerbundAnsicht } from "./verbund/verbund-ui.ts";
 
 const state = {
   device: null as Connected | null,
@@ -33,7 +34,8 @@ const state = {
   diagOpen: false,
   /** Counts recordings, to tell a saved one from the next. */
   lauf: 0,
-  ansicht: "messen" as "messen" | "katalog" | "sammlung" | "projekt",
+  ansicht: "messen" as "messen" | "katalog" | "sammlung" | "projekt" | "verbund",
+  verbund: null as Verbund | null,
 };
 const data = new DataSet();
 let backend: Backend;
@@ -43,6 +45,8 @@ let ablage: Ablage;
 let beispiele: Beispiele;
 let katalog: Katalog;
 let sammlung: SammlungAnsicht;
+/** Only at a station. */
+let verbund: VerbundAnsicht | null = null;
 /** View to return to from an opened file. */
 let vorher: typeof state.ansicht = "messen";
 /** Content last saved: the button then says so instead of saving twice. */
@@ -50,6 +54,7 @@ let gesichert = "";
 
 function baueSammlung() {
   const station = backend.kind === "station";
+  if (station) verbund = new VerbundAnsicht();
   ablage = station ? new StationAblage() : new BrowserAblage(() => sammlungGeaendert());
   beispiele = new Beispiele(ablage);
   katalog = new Katalog(ablage, beispiele, zeigeVersuch, (o) => void oeffneOriginal(o));
@@ -115,6 +120,7 @@ const fuehrung = new Fuehrung({
 function zeige(ansicht: typeof state.ansicht) {
   state.ansicht = ansicht;
   if (ansicht === "sammlung") void sammlung.lade();
+  if (ansicht === "verbund") void verbund?.lade();
   render();
   window.scrollTo(0, 0);
 }
@@ -176,6 +182,7 @@ function shell() {
         el("button", { id: "nav-messen", textContent: "Messen", onclick: () => { fuehrung.waehle(null); zeige("messen"); } }),
         el("button", { id: "nav-katalog", textContent: "Versuche", onclick: () => zeige("katalog") }),
         el("button", { id: "nav-sammlung", textContent: "Gespeichert", onclick: () => zeige("sammlung") }),
+        verbund && el("button", { id: "nav-verbund", textContent: "Verbund", onclick: () => zeige("verbund") }),
         el("button", { id: "nav-datei", textContent: "Datei öffnen", onclick: () => $("#datei").click() }),
         el("input", {
           id: "datei", type: "file", accept: DATEITYPEN, hidden: true,
@@ -206,6 +213,7 @@ function shell() {
     el("section", { id: "katalog" }, katalog.root),
     el("section", { id: "sammlung" }, sammlung.root),
     el("section", { id: "projekt" }, projekt.root),
+    el("section", { id: "verbund" }, verbund?.root),
     el("div", { id: "toasts" }),
   );
   // Dropping a file anywhere opens it.
@@ -233,10 +241,11 @@ function render() {
       : "kein Gerät verbunden";
   st.classList.toggle("live", state.running);
 
-  for (const a of ["messen", "katalog", "sammlung", "projekt"] as const) $(`#${a}`).hidden = state.ansicht !== a;
+  for (const a of ["messen", "katalog", "sammlung", "projekt", "verbund"] as const) $(`#${a}`).hidden = state.ansicht !== a;
   $("#nav-messen").classList.toggle("active", state.ansicht === "messen");
   $("#nav-katalog").classList.toggle("active", state.ansicht === "katalog");
   $("#nav-sammlung").classList.toggle("active", state.ansicht === "sammlung");
+  $("#nav-verbund")?.classList.toggle("active", state.ansicht === "verbund");
   katalog.render(state.device);
   fuehrung.render($("#guide"), $("#beispiele"));
   const gefuehrt = fuehrung.versuch !== null;
@@ -296,7 +305,23 @@ function fmtPeriod(p: number | null) {
 function renderDevicePanel() {
   const p = $("#device-panel");
   const children: (Node | string)[] = [el("h2", { textContent: "Gerät" })];
-  if (state.device) {
+  // Several stations: each with its device, and always the way to add one.
+  const online = state.verbund?.mitglieder.filter((m) => m.online) ?? [];
+  if (state.device && online.length > 1) {
+    children.push(
+      ...online.filter((m) => m.geraet).map((m) =>
+        el("div", { className: "device" },
+          el("strong", { textContent: m.geraet! }),
+          el("small", { textContent: m.ich ? `${m.name} (diese Station)` : m.name }),
+          el("button", {
+            textContent: "Trennen", ariaLabel: `${m.geraet} an ${m.name} trennen`, disabled: state.busy,
+            onclick: () => guard(() => backend.disconnect(m.id)),
+          }),
+        ),
+      ),
+      ...(state.running ? [] : verbindenElemente()),
+    );
+  } else if (state.device) {
     const i = state.device.info;
     children.push(
       el("div", { className: "device" },
@@ -378,7 +403,7 @@ function verbindenElemente(): (Node | string)[] {
 
 function transportLabel(d: DeviceDescriptor) {
   const t = { usb: "USB", bluetooth: "Bluetooth", serial: "Seriell", network: "Netzwerk", simulated: "Simulation" }[d.transport];
-  return d.rssi != null ? `${t} · ${d.rssi} dBm` : t;
+  return [d.station, t, d.rssi != null && `${d.rssi} dBm`].filter(Boolean).join(" · ");
 }
 
 function renderMeasurePanel() {
@@ -468,7 +493,7 @@ function download(german: boolean) {
 let viewKey = "";
 function renderView() {
   const channels = data.channels;
-  const key = channels.map((c) => c.number).join(",");
+  const key = channels.map((c) => c.number + label(c)).join();
   if (key !== viewKey) {
     viewKey = key;
     $("#tiles").replaceChildren(
@@ -545,11 +570,15 @@ function wire(b: Backend) {
           state.active = e.channels;
           state.period = e.period;
           state.selected = new Set(e.channels);
-          if (state.device) {
-            const chans = state.device.channels.filter((c) => e.channels.includes(c.number));
-            if (chans.map((c) => c.number).join() !== data.channels.map((c) => c.number).join()) data.reset(chans);
-          }
+          const chans = e.infos?.length ? e.infos : state.device?.channels.filter((c) => e.channels.includes(c.number));
+          const key = (cs: ChannelInfo[]) => cs.map((c) => c.number + label(c)).join();
+          if (chans && key(chans) !== key(data.channels)) data.reset(chans);
         }
+        render();
+        break;
+      case "verbund":
+        state.verbund = e.verbund;
+        verbund?.zeige(e.verbund);
         render();
         break;
       case "library":

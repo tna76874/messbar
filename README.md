@@ -71,6 +71,33 @@ löschen und *Als Datei* weitergeben (`.messbar`, JSON).
 Ist die Station mit `--listen 0.0.0.0:…` im Netz freigegeben, kann jeder im
 selben Netz Gespeichertes sehen, umbenennen und löschen.
 
+### Mehrere Stationen im Verbund
+
+Mehrere Rechner mit Messbar im selben Netz messen auf Wunsch gemeinsam:
+
+1. Auf der ersten Station *Verbund → Verbund gründen*. Es erscheint ein
+   sechsstelliger Code.
+2. Auf jeder weiteren *Verbund → Einem Verbund beitreten*, Station auswählen,
+   Code eingeben.
+
+Danach zeigt jede Station alle Geräte und kann die gemeinsame Messung starten,
+stoppen, speichern und als CSV ausgeben. Eine Hauptstation gibt es nicht: Fällt
+eine aus, messen die übrigen weiter. Kommt sie zurück, holt sie Fehlendes nach.
+Alles unter *Gespeichert* gleichen die Stationen untereinander ab.
+
+* **Zugang:** Die Stationen reden verschlüsselt miteinander (TCP-Port 47810,
+  Suche über UDP-Port 47810; beide nur offen, solange es einen Verbund gibt). Die
+  Firewall muss sie zulassen. Die Oberfläche muss dafür *nicht* im Netz
+  freigegeben sein. Ist sie es doch (`--listen 0.0.0.0:…`), kommt darüber jeder im
+  Netz auch an die Geräte und das Gespeicherte des ganzen Verbunds.
+* **Findet die Suche nichts**, blockiert das Netz sie vermutlich: Adresse von Hand
+  eingeben. Trennt ein Gäste-WLAN alle Geräte voneinander, geht kein Verbund.
+* **Ausschließen:** „Aus der Liste nehmen“ räumt nur auf. Wer einmal dabei war,
+  kennt den Schlüssel; im Zweifel überall verlassen und neu gründen.
+* **Ohne Bildschirm** (z. B. Raspberry Pi): mit `--fernverwaltung` lässt sich der
+  Verbund auch von einem anderen Rechner aus verwalten, `--station NAME` gibt
+  der Station einen Namen.
+
 ### Kommandozeile
 
 ```sh

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use messbar_core::{sim::SimDriver, AcquisitionConfig, Registry};
-use messbar_server::{router, AppState, Station};
+use messbar_server::{router, AppState, Mesh, Station};
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -20,6 +20,8 @@ async fn start() -> (Station, String) {
     let app = router(
         AppState {
             station: station.clone(),
+            mesh: Mesh::new(station.clone(), None, Default::default()),
+            remote_admin: false,
             store: None,
         },
         None,

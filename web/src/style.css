@@ -85,7 +85,7 @@ nav button.active { background: #fff; color: #0f5c8c; font-weight: 600; }
 
 /* Catalogue */
 #katalog, #projekt, #sammlung { padding: 1rem; max-width: 1200px; margin: 0 auto; }
-#katalog h1, #sammlung h1, #projekt h1, #guide h1 { margin: 0 0 0.25rem; font-size: 1.6rem; }
+#katalog h1, #sammlung h1, #verbund h1, #projekt h1, #guide h1 { margin: 0 0 0.25rem; font-size: 1.6rem; }
 #katalog h2, #sammlung h2 { margin: 1.5rem 0 0.6rem; font-size: 1.1rem; }
 .filter { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 1rem 0; align-items: center; }
 .filter button { width: auto; margin: 0; }
@@ -164,3 +164,9 @@ td button { min-width: 0 !important; padding: 0.1rem 0.6rem; margin: 0; }
 .umbenennen { display: flex; flex-wrap: wrap; gap: 0.5rem; width: 100%; }
 .umbenennen input { flex: 1 1 240px; font: inherit; padding: 0.5rem; border-radius: 8px; border: 2px solid var(--accent); background: var(--bg); color: var(--fg); }
 .umbenennen button { width: auto; margin: 0; }
+#verbund { padding: 1rem; max-width: 760px; margin: 0 auto; }
+.verbund-feld { display: grid; gap: 0.3rem; margin-bottom: 0.75rem; }
+.verbund-feld input { font: inherit; padding: 0.5rem; border-radius: 6px; border: 1px solid var(--grid); background: var(--bg); color: var(--fg); max-width: 24rem; }
+.code { font-size: 3rem; font-weight: 700; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; margin: 0.5rem 0; }
+.offline strong { color: var(--fg-muted); }
+button.gewaehlt { border: 2px solid var(--accent); }

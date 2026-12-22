@@ -188,6 +188,8 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_start(
         listen: addr,
         web_dir: None,
         data_dir: (!data_dir.is_empty()).then(|| data_dir.into()),
+        remote_admin: false,
+        mesh: Default::default(),
     };
     match rt.block_on(messbar_server::serve(registry, opts)) {
         Ok(a) => {

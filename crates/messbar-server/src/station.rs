@@ -24,6 +24,8 @@ pub struct Status {
     /// Channels and period of the current/last run.
     pub active_channels: Vec<u8>,
     pub period: Option<f64>,
+    /// Channels of the current recording. The device may have changed since.
+    pub recorded: Vec<ChannelInfo>,
     /// Number of rows in the current recording.
     pub rows: usize,
     pub last_error: Option<String>,
@@ -50,6 +52,8 @@ pub enum Event {
     Cleared,
     /// The library changed: lists have to be read again.
     Library,
+    /// Members of the group of stations (see [`crate::mesh`]).
+    Verbund(Box<crate::mesh::Overview>),
 }
 
 enum Cmd {
@@ -122,6 +126,15 @@ impl Station {
         out
     }
 
+    /// Up to `max` values of a channel, starting with number `from`.
+    pub fn values(&self, channel: u8, from: usize, max: usize) -> Vec<f64> {
+        let rec = self.recording.lock().unwrap();
+        let s = rec.series(channel);
+        let from = from.min(s.len());
+        let to = s.len().min(from + max);
+        s[from..to].iter().map(|p| p.1).collect()
+    }
+
     pub fn csv(&self, opt: messbar_core::CsvOptions) -> Vec<u8> {
         let mut out = Vec::new();
         let _ = self.recording.lock().unwrap().write_csv(&mut out, opt);
@@ -170,7 +183,11 @@ impl Station {
             let mut s = self.status.write().unwrap();
             let before = s.last_error.clone();
             f(&mut s);
-            s.rows = self.recording.lock().unwrap().len();
+            {
+                let rec = self.recording.lock().unwrap();
+                s.rows = rec.len();
+                s.recorded = rec.channels().to_vec();
+            }
             s.trace = trace::is_active();
             if s.last_error != before {
                 if let Some(e) = &s.last_error {

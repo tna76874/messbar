@@ -8,6 +8,8 @@ export interface DeviceDescriptor {
   name: string;
   transport: Transport;
   rssi: number | null;
+  /** Name of the station it is attached to, if there are several. */
+  station?: string;
 }
 
 export interface DeviceInfo {
@@ -48,9 +50,31 @@ export interface StartConfig {
   channels: number[];
 }
 
+export interface Mitglied {
+  id: string;
+  name: string;
+  ich: boolean;
+  online: boolean;
+  laufzeit_ms: number | null;
+  geraet: string | null;
+  misst: boolean;
+}
+
+/** Group of stations; `aktiv` is false for a single one. */
+export interface Verbund {
+  aktiv: boolean;
+  id: string;
+  name: string;
+  mitglieder: Mitglied[];
+  dateien_offen: number;
+  fehler: string | null;
+}
+
 export type BackendEvent =
   | { type: "connected"; device: Connected | null }
-  | { type: "running"; running: boolean; channels: number[]; period: number | null }
+  /** `infos`: channels of the recording, if the device has changed since. */
+  | { type: "running"; running: boolean; channels: number[]; period: number | null; infos?: ChannelInfo[] }
+  | { type: "verbund"; verbund: Verbund }
   | { type: "samples"; data: SampleTuple[] }
   | { type: "cleared" }
   /** The library changed. */

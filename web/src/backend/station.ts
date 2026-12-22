@@ -1,6 +1,6 @@
 // Backend talking to a measuring station (`messbar serve`, Android app).
 
-import type { Connected, DeviceDescriptor, SampleTuple, StartConfig } from "../types.ts";
+import type { ChannelInfo, Connected, DeviceDescriptor, SampleTuple, StartConfig, Verbund } from "../types.ts";
 import { type Backend, Emitter } from "./backend.ts";
 
 interface Status {
@@ -8,6 +8,7 @@ interface Status {
   running: boolean;
   active_channels: number[];
   period: number | null;
+  recorded: ChannelInfo[];
   last_error: string | null;
   trace: boolean;
 }
@@ -16,9 +17,11 @@ type StationEvent =
   | ({ type: "status" } & Status)
   | { type: "samples"; data: SampleTuple[] }
   | { type: "cleared" }
-  | { type: "library" };
+  | { type: "library" }
+  | ({ type: "verbund" } & Verbund);
 
-async function api<T>(path: string, body?: unknown): Promise<T> {
+/** `body`: sent by POST as JSON, also `null`. */
+export async function api<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(`api/${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? {} : { "content-type": "application/json" },
@@ -66,14 +69,15 @@ export class StationBackend extends Emitter implements Backend {
   private handle(e: StationEvent) {
     switch (e.type) {
       case "status": {
-        const id = e.device?.descriptor.id ?? null;
+        // In a group the devices of other stations come and go.
+        const id = e.device && JSON.stringify([e.device.descriptor.id, e.device.channels.map((c) => [c.number, c.name, c.unit])]);
         if (id !== this.lastDevice) {
           this.lastDevice = id;
           this.emit({ type: "connected", device: e.device });
         }
         if (e.running !== this.lastRunning || e.running) {
           this.lastRunning = e.running;
-          this.emit({ type: "running", running: e.running, channels: e.active_channels, period: e.period });
+          this.emit({ type: "running", running: e.running, channels: e.active_channels, period: e.period, infos: e.recorded });
         }
         if (e.trace !== this.lastTrace) {
           this.lastTrace = e.trace;
@@ -85,7 +89,14 @@ export class StationBackend extends Emitter implements Backend {
       case "samples":
         if (e.data.length) this.emit({ type: "samples", data: e.data });
         break;
+      case "verbund":
+        this.emit({ type: "verbund", verbund: e });
+        break;
       case "cleared":
+        // The next status tells which channels follow.
+        this.lastRunning = null;
+        this.emit({ type: e.type });
+        break;
       case "library":
         this.emit({ type: e.type });
         break;
@@ -98,8 +109,8 @@ export class StationBackend extends Emitter implements Backend {
   async connect(id: string) {
     await api("connect", { id });
   }
-  async disconnect() {
-    await api("disconnect", {});
+  async disconnect(station?: string) {
+    await api(`disconnect${station ? `?${new URLSearchParams({ station })}` : ""}`, {});
   }
   async start(cfg: StartConfig) {
     await api("start", cfg);

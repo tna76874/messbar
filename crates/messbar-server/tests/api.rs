@@ -9,7 +9,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use messbar_core::{sim::SimDriver, Registry};
-use messbar_server::{router, AppState, Station, Store};
+use messbar_server::{router, AppState, Mesh, Station, Store};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -20,9 +20,12 @@ fn app() -> Router {
 fn app_with(store: Option<Arc<Store>>) -> Router {
     let mut registry = Registry::new();
     registry.register(Arc::new(SimDriver));
+    let station = Station::new(registry);
     router(
         AppState {
-            station: Station::new(registry),
+            mesh: Mesh::new(station.clone(), store.clone(), Default::default()),
+            station,
+            remote_admin: false,
             store,
         },
         None,

@@ -37,6 +37,16 @@ enum Command {
         /// Ordner für gespeicherte Messungen und Kataloge (Standard: Datenordner des Benutzers).
         #[arg(long, value_name = "ORDNER")]
         daten: Option<PathBuf>,
+        /// Name dieser Station im Verbund (Standard: Name des Rechners).
+        #[arg(long, value_name = "NAME")]
+        station: Option<String>,
+        /// Port für andere Stationen; nur offen, solange die Station zu einem Verbund gehört.
+        #[arg(long, value_name = "PORT", default_value_t = messbar_server::mesh::PORT)]
+        verbund_port: u16,
+        /// Den Verbund auch von anderen Rechnern im Netz aus verwalten lassen
+        /// (für Stationen ohne Bildschirm, z. B. Raspberry Pi).
+        #[arg(long)]
+        fernverwaltung: bool,
         /// Keinen Browser öffnen.
         #[arg(long)]
         no_browser: bool,
@@ -107,12 +117,18 @@ async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyh
         listen: "127.0.0.1:8080".parse().unwrap(),
         web: None,
         daten: None,
+        station: None,
+        verbund_port: messbar_server::mesh::PORT,
+        fernverwaltung: false,
         no_browser: false,
     }) {
         Command::Serve {
             listen,
             web,
             daten,
+            station,
+            verbund_port,
+            fernverwaltung,
             no_browser,
         } => {
             let addr = messbar_server::serve(
@@ -121,6 +137,12 @@ async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyh
                     listen,
                     web_dir: web,
                     data_dir: daten,
+                    remote_admin: fernverwaltung,
+                    mesh: messbar_server::mesh::Options {
+                        port: verbund_port,
+                        name: station,
+                        ..Default::default()
+                    },
                 },
             )
             .await?;

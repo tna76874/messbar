@@ -3,13 +3,16 @@
 // 1. Station: the real program with the demo device. Search, connect,
 //    measure, a second client watching, stop, CSV export, diagnostic file,
 //    disconnect, phone layout.
-// 2. Static page (web/dist-pages, as on GitHub Pages): direct mode, the
+// 2. Group: two stations join, measure together and share their library.
+// 3. Static page (web/dist-pages, as on GitHub Pages): direct mode, the
 //    WebAssembly protocol module of the production build, demo measurement,
 //    CSV and diagnostic file as browser downloads.
 //
 // Screenshots go to the output directory, also on failure.
 //
-//   npx tsx test/e2e/ui.e2e.ts <messbar binary> <chrome binary> <out dir>
+//   npx tsx test/e2e/ui.e2e.ts <messbar binary> <chrome binary> <out dir> [part]
+//   Parts (station, verbund, seite) may run at the same time, with an output
+//   directory each.
 //   (make e2e)
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -18,9 +21,9 @@ import { createServer } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { Chrome, type Page, until } from "./cdp.ts";
 
-const [binArg, chromeBin, outArg] = process.argv.slice(2);
-if (!binArg || !chromeBin || !outArg) {
-  console.error("Aufruf: ui.e2e.ts <messbar> <chrome> <ausgabeordner>");
+const [binArg, chromeBin, outArg, teil] = process.argv.slice(2);
+if (!binArg || !chromeBin || !outArg || (teil && !["station", "verbund", "seite"].includes(teil))) {
+  console.error("Aufruf: ui.e2e.ts <messbar> <chrome> <ausgabeordner> [station|verbund|seite]");
   process.exit(2);
 }
 const bin = resolve(binArg);
@@ -31,6 +34,8 @@ mkdirSync(out, { recursive: true });
 
 const STATION_PORT = 8197;
 const PAGES_PORT = 8198;
+/** Two stations: this port and the next, 10 more for each other. */
+const VERBUND_PORT = 8180;
 const procs: ChildProcess[] = [];
 let chrome: Chrome | undefined;
 process.on("exit", () => {
@@ -367,6 +372,108 @@ async function station() {
   await step("Keine JavaScript-Fehler", () => noErrors(p, viewer));
 }
 
+// ---------------------------------------------------------------- group
+
+async function verbund() {
+  console.log("Verbund aus zwei Stationen:");
+  const seiten: Page[] = [];
+  for (const [i, name] of ["Fenster", "Tafel"].entries()) {
+    const daten = join(out, `verbund-${i}`);
+    rmSync(daten, { recursive: true, force: true });
+    const http = VERBUND_PORT + i;
+    procs.push(spawn(bin, [
+      "--demo", "serve", "--daten", daten, "--listen", `127.0.0.1:${http}`, "--no-browser",
+      "--station", name, "--verbund-port", String(http + 10),
+    ], { stdio: "ignore" }));
+    const base = `http://127.0.0.1:${http}/`;
+    await until("Station startet", async () => (await fetch(base + "api/info")).ok);
+    seiten.push(await chrome!.page(base));
+  }
+  const [a, b] = seiten;
+  const kanaele = (p: Page) => p.eval<string[]>(`[...document.querySelectorAll(".channels label")].map((l) => l.textContent)`);
+
+  await step("Gründen und mit Code beitreten", async () => {
+    current = a;
+    await a.waitFor("Oberfläche", `document.querySelector("#nav-verbund") !== null`);
+    await a.eval(`document.querySelector("#nav-verbund").click()`);
+    await a.waitFor("verwaltbar", `[...document.querySelectorAll("#verbund button")].some((b) => b.textContent === "Verbund gründen" && !b.disabled)`);
+    await a.click("Verbund gründen");
+    await a.waitFor("Code", `/^\\d{3} \\d{3}$/.test(document.querySelector("#verbund-anzeige")?.textContent)`);
+    const code = await a.text("#verbund-anzeige");
+    await a.screenshot(join(out, "verbund-code.png"));
+
+    current = b;
+    await b.waitFor("Oberfläche", `document.querySelector("#nav-verbund") !== null`);
+    await b.eval(`document.querySelector("#nav-verbund").click()`);
+    await b.waitFor("verwaltbar", `[...document.querySelectorAll("#verbund button")].some((b) => b.textContent === "Einem Verbund beitreten" && !b.disabled)`);
+    await b.click("Einem Verbund beitreten");
+    await b.waitFor("Suche fertig", `!document.querySelector("#verbund").textContent.includes("Suche nach Stationen") && !document.querySelector("#verbund [type=submit]").disabled`);
+    await b.screenshot(join(out, "verbund-beitreten.png"));
+    await b.eval(`(() => {
+      document.querySelector("#verbund-adresse").value = "127.0.0.1:${VERBUND_PORT + 10}";
+      document.querySelector("#verbund-code").value = ${JSON.stringify(code)};
+      document.querySelector("#verbund [type=submit]").click();
+    })()`);
+    for (const p of seiten) {
+      await p.waitFor("beide verbunden", `[...document.querySelectorAll("#verbund-liste li:not(.offline)")].length === 2 && document.querySelector("#verbund-liste").textContent.includes("verbunden")`, 15_000);
+    }
+    await b.screenshot(join(out, "verbund-liste.png"));
+  });
+
+  await step("Geräte beider Stationen von einer aus verbinden", async () => {
+    current = a;
+    await a.eval(`document.querySelector("#nav-messen").click()`);
+    await b.eval(`document.querySelector("#nav-messen").click()`);
+    const verbinde = async (station: string) => {
+      await a.click("Geräte suchen");
+      await a.waitFor("Gerät in der Liste", `[...document.querySelectorAll("ul.devices button")].some((b) => b.offsetParent && !b.disabled && b.textContent.includes("${station}"))`, 20_000);
+      await a.eval(`[...document.querySelectorAll("ul.devices button")].find((b) => b.offsetParent && b.textContent.includes("${station}")).click()`);
+    };
+    await verbinde("Fenster");
+    await a.waitFor("eigenes Gerät", `document.querySelector(".device strong") !== null`);
+    await verbinde("Tafel");
+    for (const p of seiten) {
+      await until("6 Kanäle", async () => (await kanaele(p)).length === 6);
+      const k = await kanaele(p);
+      assert(k[0] === "Temperatur · Fenster (°C)" && k[3] === "Temperatur · Tafel (°C)", k.join(", "));
+    }
+  });
+
+  await step("Gemeinsam messen, auf der anderen Station stoppen", async () => {
+    await setPeriod(a, 50);
+    await a.click("Start");
+    for (const p of seiten) {
+      await until("Werte", async () => (await rows(p)) >= 20);
+      await p.waitFor("zwei Kacheln mit Werten", `[...document.querySelectorAll(".tile .value")].filter((v) => /\\d/.test(v.textContent)).length === 2`);
+    }
+    await a.screenshot(join(out, "verbund-messen.png"));
+    await b.click("Stopp");
+    for (const p of seiten) await p.waitFor("gestoppt", `!document.querySelector("#status").textContent.includes("läuft")`);
+    await until("gleich viele Werte", async () => (await rows(a)) === (await rows(b)));
+    const [x, y] = await Promise.all(seiten.map((p) => p.eval<string>(`fetch("api/export.csv").then((r) => r.text())`)));
+    assert(x === y && x.split("\n")[1].split(",").length === 3, `${x.slice(0, 200)}\n${y.slice(0, 200)}`);
+  });
+
+  await step("Gespeichertes ist auf beiden Stationen", async () => {
+    await a.click("Speichern");
+    await b.eval(`document.querySelector("#nav-sammlung").click()`);
+    await b.waitFor("Eintrag bei der anderen Station", `document.querySelector(".gespeichert li")?.textContent.includes("Messung")`);
+  });
+
+  await step("Verbund verlassen", async () => {
+    current = b;
+    await b.eval(`document.querySelector("#nav-verbund").click()`);
+    await b.waitFor("Knopf", `[...document.querySelectorAll("#verbund button")].some((b) => b.textContent === "Verbund verlassen" && !b.disabled)`);
+    await b.click("Verbund verlassen");
+    await b.click("Ja, verlassen");
+    await b.waitFor("wieder allein", `document.querySelector("#verbund").textContent.includes("Noch kein Verbund")`);
+    await a.eval(`document.querySelector("#nav-verbund").click()`);
+    await a.waitFor("nur noch eine Station", `document.querySelectorAll("#verbund-liste li").length === 1`);
+  });
+
+  await step("Keine JavaScript-Fehler", () => noErrors(a, b));
+}
+
 // ---------------------------------------------------------------- static page
 
 const MIME: Record<string, string> = {
@@ -447,8 +554,7 @@ async function staticPage() {
 
 try {
   chrome = await Chrome.launch(chromeBin, out);
-  await station();
-  await staticPage();
+  for (const [name, f] of Object.entries({ station, verbund, seite: staticPage })) if (!teil || teil === name) await f();
 } catch {
   failed = true;
 }
