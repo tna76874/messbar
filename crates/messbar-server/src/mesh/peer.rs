@@ -166,11 +166,24 @@ async fn send(tx: &mut Sender, msg: Msg) -> io::Result<()> {
     tx.send(&encode(&Out::msg(msg))).await
 }
 
-/// Ask the station at `addr` for membership.
-pub async fn join(addr: &str, code: &str, id: String, name: String) -> Result<Group, String> {
-    let stream = TcpStream::connect(addr)
-        .await
-        .map_err(|e| format!("Station {addr} nicht erreichbar: {e}"))?;
+/// First of the addresses that answers.
+async fn connect(addrs: &[String]) -> Result<TcpStream, String> {
+    let mut error = "Adresse fehlt".to_string();
+    for addr in addrs {
+        // A lone address may take its time, several must not add up.
+        let wait = Duration::from_secs(if addrs.len() > 1 { 2 } else { 10 });
+        error = match tokio::time::timeout(wait, TcpStream::connect(addr)).await {
+            Ok(Ok(s)) => return Ok(s),
+            Ok(Err(e)) => format!("Station {addr} nicht erreichbar: {e}"),
+            Err(_) => format!("Station {addr} antwortet nicht"),
+        };
+    }
+    Err(error)
+}
+
+/// Ask the station at one of `addrs` for membership.
+pub async fn join(addrs: &[String], code: &str, id: String, name: String) -> Result<Group, String> {
+    let stream = connect(addrs).await?;
     let refused = |e: io::Error| {
         tracing::info!("Beitritt abgelehnt: {e}");
         "Beitritt abgelehnt. Stimmt der Code, und wird er dort noch angezeigt?".to_string()

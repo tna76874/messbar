@@ -3,6 +3,8 @@
 //! | Route                     | Purpose                                          |
 //! |---------------------------|--------------------------------------------------|
 //! | `GET  /api/info`          | program name, version, available drivers         |
+//! | `POST /api/zugang`        | `{ "code": "…" }` from another device, sets a cookie ([`access`]) |
+//! | `GET  /api/zugang`        | code and addresses for other devices             |
 //! | `GET  /api/devices?timeout=` | scan for devices                              |
 //! | `GET  /api/status`        | station state                                    |
 //! | `POST /api/connect`       | `{ "id": "…" }`                                  |
@@ -19,18 +21,23 @@
 //! | `POST /api/verbund/{neu,code,beitreten,verlassen,name,vergessen}`, `GET /api/verbund/suche` | manage the group, see [`Admin`] |
 //! | `GET  /api/live` (WebSocket) | status + live samples, see [`station::Event`] |
 //!
+//! Other computers need the access code for everything except `info` and
+//! `POST zugang`.
+//!
 //! Everything else is the web UI (embedded or from a directory).
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use access::Refused;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -38,12 +45,14 @@ use messbar_core::{AcquisitionConfig, CsvOptions, Registry};
 use serde::Deserialize;
 use serde_json::json;
 
+pub mod access;
 mod assets;
 pub mod mesh;
 pub mod station;
 pub mod store;
 mod trace_log;
 
+pub use access::Access;
 pub use mesh::Mesh;
 pub use station::Station;
 pub use store::Store;
@@ -56,6 +65,10 @@ pub struct AppState {
     pub mesh: Mesh,
     /// Allow managing the group from other computers.
     pub remote_admin: bool,
+    /// `None`: everyone who reaches the station may use it.
+    pub access: Option<Arc<Access>>,
+    /// Addresses for other devices, empty if the station is not reachable.
+    pub addresses: Vec<String>,
     /// `None`: no folder to write to, the station works without library.
     pub store: Option<Arc<Store>>,
 }
@@ -68,13 +81,32 @@ pub struct Options {
     pub data_dir: Option<PathBuf>,
     /// Allow managing the group from other computers.
     pub remote_admin: bool,
+    /// Access code for other devices.
+    pub code: Code,
     /// Port, name and discovery for the group; `file` is filled in.
     pub mesh: mesh::Options,
 }
 
+/// Where the access code comes from.
+#[derive(Debug, Clone, Default)]
+pub enum Code {
+    #[default]
+    Random,
+    Fixed(String),
+    /// Everyone in the network may use the station.
+    Off,
+}
+
+/// A started station.
+pub struct Running {
+    pub addr: SocketAddr,
+    /// Access code for other devices, if they need one.
+    pub code: Option<String>,
+    pub addresses: Vec<String>,
+}
+
 pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     let api = Router::new()
-        .route("/info", get(info))
         .route("/devices", get(devices))
         .route("/status", get(status))
         .route("/connect", post(connect))
@@ -99,7 +131,12 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/verbund/verlassen", post(mesh_leave))
         .route("/verbund/name", post(mesh_rename))
         .route("/verbund/vergessen", post(mesh_forget))
-        .route("/live", get(live));
+        .route("/live", get(live))
+        .route("/zugang", get(access_show))
+        .route_layer(middleware::from_fn_with_state(state.clone(), guard))
+        // For everyone:
+        .route("/info", get(info))
+        .route("/zugang", post(access_enter));
     Router::new()
         .nest("/api", api)
         .fallback_service(assets::service(web_dir))
@@ -107,7 +144,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
 }
 
 /// Bind and serve until Ctrl+C.
-pub async fn serve(registry: Registry, opt: Options) -> anyhow::Result<SocketAddr> {
+pub async fn serve(registry: Registry, opt: Options) -> anyhow::Result<Running> {
     let dir = opt.data_dir.or_else(store::default_dir);
     let store = match &dir {
         Some(dir) => Store::open(dir)
@@ -119,6 +156,18 @@ pub async fn serve(registry: Registry, opt: Options) -> anyhow::Result<SocketAdd
         tracing::info!("Gespeichertes liegt in {}", s.dir().display());
     }
     let listener = tokio::net::TcpListener::bind(opt.listen).await?;
+    let addr = listener.local_addr()?;
+    let access = match &opt.code {
+        Code::Off => None,
+        Code::Random => Some(Access::new(None, addr.port())),
+        Code::Fixed(c) => Some(Access::new(Some(c), addr.port())),
+    };
+    let access = access.transpose().map_err(anyhow::Error::msg)?;
+    let running = Running {
+        addr,
+        code: access.as_ref().map(|a| a.code().to_string()),
+        addresses: access::addresses(addr),
+    };
     let station = Station::new(registry);
     let store = store.map(Arc::new);
     let mesh = Mesh::new(
@@ -136,9 +185,10 @@ pub async fn serve(registry: Registry, opt: Options) -> anyhow::Result<SocketAdd
         station,
         mesh,
         remote_admin: opt.remote_admin,
+        access: access.map(Arc::new),
+        addresses: running.addresses.clone(),
         store,
     };
-    let addr = listener.local_addr()?;
     let app = router(state, opt.web_dir).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move {
         let shutdown = async {
@@ -151,7 +201,7 @@ pub async fn serve(registry: Registry, opt: Options) -> anyhow::Result<SocketAdd
             tracing::error!("Server beendet: {e}");
         }
     });
-    Ok(addr)
+    Ok(running)
 }
 
 // ------------------------------------------------------------------ handlers
@@ -179,11 +229,59 @@ impl From<messbar_core::Error> for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
-async fn info() -> Json<serde_json::Value> {
+async fn info(State(st): State<AppState>, req: Request) -> Json<serde_json::Value> {
+    let (parts, _) = req.into_parts();
     Json(json!({
         "name": "Messbar",
         "version": env!("CARGO_PKG_VERSION"),
         "mode": "station",
+        // Whether this client may use the rest.
+        "zugang": st.access.is_none_or(|a| a.allows(&parts)),
+    }))
+}
+
+/// Lets other devices pass only with the access code.
+async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let (parts, body) = req.into_parts();
+    if st.access.is_none_or(|a| a.allows(&parts)) {
+        return next.run(Request::from_parts(parts, body)).await;
+    }
+    ApiError(
+        StatusCode::UNAUTHORIZED,
+        "Bitte zuerst den Zugangscode eingeben.".into(),
+    )
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct CodeBody {
+    code: String,
+}
+
+async fn access_enter(
+    State(st): State<AppState>,
+    Json(b): Json<CodeBody>,
+) -> ApiResult<impl IntoResponse> {
+    let mut headers = HeaderMap::new();
+    if let Some(a) = &st.access {
+        let cookie = a.enter(&b.code).map_err(|e| match e {
+            Refused::WrongCode => ApiError(StatusCode::FORBIDDEN, "Der Code stimmt nicht.".into()),
+            Refused::TooMany => ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Zu viele falsche Versuche. Bitte eine Minute warten.".into(),
+            ),
+        })?;
+        if let Ok(v) = cookie.parse() {
+            headers.insert(header::SET_COOKIE, v);
+        }
+    }
+    Ok((headers, Json(json!({ "ok": true }))))
+}
+
+async fn access_show(State(st): State<AppState>) -> impl IntoResponse {
+    Json(json!({
+        "code": st.access.as_ref().map(|a| a.code().to_string()),
+        "adressen": st.addresses,
     }))
 }
 
@@ -407,18 +505,7 @@ async fn library_delete(
 struct Admin;
 
 fn may_manage(parts: &Parts, st: &AppState) -> bool {
-    // A foreign web page could point its own host name at this station.
-    let host = parts
-        .headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.parse::<axum::http::uri::Authority>().ok());
-    let plain = host.is_some_and(|h| {
-        let h = h.host().trim_matches(['[', ']']);
-        h == "localhost" || h.parse::<IpAddr>().is_ok()
-    });
-    let from = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-    plain && (st.remote_admin || from.is_some_and(|c| c.0.ip().to_canonical().is_loopback()))
+    access::is_local(parts) || (st.remote_admin && access::plain_host(parts))
 }
 
 impl FromRequestParts<AppState> for Admin {
@@ -434,7 +521,7 @@ impl FromRequestParts<AppState> for Admin {
     }
 }
 
-async fn mesh_overview(State(st): State<AppState>, req: axum::extract::Request) -> Response {
+async fn mesh_overview(State(st): State<AppState>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let mut v = json!(st.mesh.overview());
     v["verwaltbar"] = may_manage(&parts, &st).into();
@@ -456,10 +543,16 @@ async fn mesh_invite(
     Json(()): Json<()>,
 ) -> ApiResult<Response> {
     let (code, valid) = st.mesh.invite()?;
+    let port = st.mesh.port();
+    let addresses: Vec<String> = port.map_or_else(Vec::new, |p| {
+        let ips = access::own_ips().into_iter();
+        ips.map(|ip| SocketAddr::new(ip, p).to_string()).collect()
+    });
     Ok(Json(json!({
         "code": code,
         "sekunden": valid.as_secs(),
-        "port": st.mesh.port(),
+        "port": port,
+        "adressen": addresses,
     }))
     .into_response())
 }

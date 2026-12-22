@@ -189,10 +189,12 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_start(
         web_dir: None,
         data_dir: (!data_dir.is_empty()).then(|| data_dir.into()),
         remote_admin: false,
+        code: Default::default(),
         mesh: Default::default(),
     };
     match rt.block_on(messbar_server::serve(registry, opts)) {
-        Ok(a) => {
+        Ok(running) => {
+            let a = running.addr;
             let _ = PORT.set(a.port());
             tracing::info!("Station läuft auf {a}");
             a.port() as jint
@@ -217,7 +219,8 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_note(
     messbar_drivers::trace::note(&text);
 }
 
-/// A supported device became available. `ble`: Bluetooth (else USB with ids).
+/// A device became available. `ble`: Bluetooth (else USB with ids). False if
+/// it is unknown; known ones are listed even if they cannot be used yet.
 #[no_mangle]
 pub extern "system" fn Java_io_github_tna76874_messbar_Native_attach(
     mut env: JNIEnv,
@@ -234,7 +237,7 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_attach(
     let protocol = if ble != JNI_FALSE {
         Some(Protocol::GdxBle)
     } else {
-        Protocol::from_usb(vendor_id as u16, product_id as u16)
+        Protocol::recognise(vendor_id as u16, product_id as u16)
     };
     match protocol {
         Some(p) => {
@@ -268,6 +271,21 @@ pub extern "system" fn Java_io_github_tna76874_messbar_Native_deliver(
     if let Ok(bytes) = env.convert_byte_array(&data) {
         d.deliver(handle as u64, &bytes);
     }
+}
+
+/// Name to show for a USB device; `reported` may be empty.
+#[no_mangle]
+pub extern "system" fn Java_io_github_tna76874_messbar_Native_usbName(
+    mut env: JNIEnv,
+    _class: JClass,
+    vendor_id: jint,
+    product_id: jint,
+    reported: JString,
+) -> jni::sys::jstring {
+    let reported = string(&mut env, &reported);
+    let name = messbar_proto::catalog::label(vendor_id as u16, product_id as u16, Some(&reported));
+    env.new_string(name)
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
 /// True for USB ids the app can drive (for the device filter at runtime).

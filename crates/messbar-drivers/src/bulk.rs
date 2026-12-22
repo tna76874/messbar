@@ -48,6 +48,20 @@ pub async fn list(vendor_id: u16, product_id: u16) -> Result<Vec<BulkEntry>> {
         .collect())
 }
 
+/// Every USB device with its vendor and product id.
+pub async fn all() -> Result<Vec<(u16, u16, BulkEntry)>> {
+    let devices = nusb::list_devices().await.map_err(transport)?;
+    Ok(devices
+        .map(|d| {
+            let entry = BulkEntry {
+                address: address(&d),
+                product: d.product_string().map(str::to_owned),
+            };
+            (d.vendor_id(), d.product_id(), entry)
+        })
+        .collect())
+}
+
 pub struct BulkLink {
     out: Mutex<Option<nusb::Endpoint<Bulk, Out>>>,
     reader: JoinHandle<()>,

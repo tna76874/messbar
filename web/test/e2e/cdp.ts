@@ -34,7 +34,7 @@ export class Chrome {
   private proc!: ChildProcess;
   downloads = "";
 
-  static async launch(bin: string, dir: string): Promise<Chrome> {
+  static async launch(bin: string, dir: string, extra: string[] = []): Promise<Chrome> {
     const c = new Chrome();
     const profile = join(dir, "profile");
     mkdirSync(profile, { recursive: true });
@@ -47,6 +47,7 @@ export class Chrome {
         `--user-data-dir=${profile}`,
         "--no-first-run",
         "--disable-gpu",
+        ...extra,
         "about:blank",
       ],
       { stdio: "ignore" },

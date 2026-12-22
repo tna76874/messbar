@@ -41,7 +41,8 @@ Die Oberfläche erkennt beim Start, ob sie von einer Station kommt
 
 | Route | Zweck |
 |---|---|
-| `GET /api/info` | Name, Version |
+| `GET /api/info` | Name, Version, ob ein Zugangscode fehlt |
+| `POST /api/zugang` `{ "code": … }` | Zugang für andere Geräte (Cookie); ohne ihn geht dort nur `info` |
 | `GET /api/devices?timeout=4` | Geräte suchen |
 | `GET /api/status` | Zustand |
 | `POST /api/connect` `{ "id": … }` | Gerät öffnen |
@@ -67,6 +68,10 @@ Verbund reicht es alles durch.
   sicheren Schlüssel; Mithören hilft nicht beim Raten, und nach fünf falschen
   Versuchen ist der Code verbraucht. Der Schlüssel liegt in `verbund.json` im
   Datenordner.
+* **QR-Code:** `messbar://verbund?adresse=IP:PORT,…&code=…&name=…`. Gescannt in der
+  Oberfläche (`web/src/verbund/qr.ts`) oder mit der Kamera-App, dann öffnet Android
+  die App über diesen Link und fragt vor dem Beitritt nach. Die Kamera geben
+  Browser nur am Rechner der Station selbst frei (sonst wäre HTTPS nötig).
 * **Suche** (`discovery.rs`): Frage per UDP-Rundruf, damit auch Stationen mit neuer
   Adresse wiedergefunden werden. Antworten sind nur Hinweise, geprüft wird beim
   Verbinden.

@@ -22,6 +22,8 @@ async fn start() -> (Station, String) {
             station: station.clone(),
             mesh: Mesh::new(station.clone(), None, Default::default()),
             remote_admin: false,
+            access: None,
+            addresses: Vec::new(),
             store: None,
         },
         None,

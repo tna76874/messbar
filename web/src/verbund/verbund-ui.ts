@@ -4,6 +4,7 @@
 import { api } from "../backend/station.ts";
 import { el, toast } from "../dom.ts";
 import type { Mitglied, Verbund } from "../types.ts";
+import { type Einladung, hatKamera, qrBild, schreibeEinladung, scanne } from "./qr.ts";
 
 interface Fund {
   name: string;
@@ -14,9 +15,12 @@ export class VerbundAnsicht {
   readonly root = el("div");
   private stand: Verbund | null = null;
   private verwaltbar = false;
-  private code: { text: string; bis: number; port: number | null } | null = null;
+  private code: { text: string; bis: number; port: number | null; qr: SVGElement | null } | null = null;
   private beitreten = false;
   private gefunden: Fund[] | null = null;
+  private kamera = false;
+  /** Invitation from outside: joined only after a click. */
+  private vorschlag: Einladung | null = null;
   private verlassen = false;
   private beschaeftigt = false;
   private uhr = 0;
@@ -43,6 +47,14 @@ export class VerbundAnsicht {
     }
   }
 
+  schlageVor(e: Einladung) {
+    this.vorschlag = e;
+    this.beitreten = true;
+    this.gefunden = [];
+    this.adresse.value = e.adresse;
+    this.ziffern.value = e.code;
+  }
+
   private async tue(f: () => Promise<unknown>) {
     this.beschaeftigt = true;
     this.zeichne();
@@ -60,16 +72,19 @@ export class VerbundAnsicht {
   }
 
   private async einladen() {
-    const c = await api<{ code: string; sekunden: number; port: number | null }>("verbund/code", null);
-    this.code = { text: `${c.code.slice(0, 3)} ${c.code.slice(3)}`, bis: Date.now() + c.sekunden * 1000, port: c.port };
+    const c = await api<{ code: string; sekunden: number; port: number | null; adressen: string[] }>("verbund/code", null);
+    const einladung = { adresse: c.adressen.join(","), code: c.code, name: this.stand?.name ?? "" };
+    this.code = { text: `${c.code.slice(0, 3)} ${c.code.slice(3)}`, bis: Date.now() + c.sekunden * 1000, port: c.port, qr: c.adressen.length ? qrBild(schreibeEinladung(einladung)) : null };
     clearInterval(this.uhr);
     this.uhr = window.setInterval(() => this.zeichne(), 10_000);
   }
 
   private async suche() {
     this.beitreten = true;
+    this.vorschlag = null;
     this.gefunden = null;
     this.zeichne();
+    this.kamera = await hatKamera();
     this.gefunden = await api<Fund[]>("verbund/suche");
     if (this.gefunden.length === 1) this.adresse.value = this.gefunden[0].adresse;
   }
@@ -124,14 +139,29 @@ export class VerbundAnsicht {
       if (!this.adresse.value.trim()) throw new Error("Bitte eine Station auswählen oder ihre Adresse eingeben.");
       return api("verbund/beitreten", { adresse: this.adresse.value, code: this.ziffern.value }).then(() => {
         this.beitreten = false;
+        this.vorschlag = null;
         this.ziffern.value = "";
       });
+    };
+    const perKamera = async () => {
+      const e = await scanne();
+      if (!e) return;
+      this.adresse.value = e.adresse;
+      this.ziffern.value = e.code;
+      await beitritt();
     };
     return [
       el("section", { className: "panel" },
         el("h2", { textContent: "Beitreten" }),
-        el("p", { textContent: "Auf einer Station des Verbunds „Weitere Station einladen“ drücken. Dort erscheint ein Code." }),
-        this.gefunden === null
+        this.vorschlag
+          ? el("p", { id: "verbund-vorschlag", textContent: `Einladung${this.vorschlag.name ? ` von „${this.vorschlag.name}“` : ""} gescannt. Mit „Beitreten“ bestätigen.` })
+          : el("p", { textContent: "Auf einer Station des Verbunds „Weitere Station einladen“ drücken. Dort erscheinen ein Code und ein QR-Code." }),
+        this.kamera && !this.vorschlag
+          ? el("div", { className: "knoepfe" }, this.knopf("QR-Code scannen", perKamera, "primary"))
+          : "",
+        this.vorschlag
+          ? ""
+          : this.gefunden === null
           ? el("p", { className: "hint", textContent: "Suche nach Stationen …" })
           : this.gefunden.length
             ? el("ul", { className: "devices" },
@@ -163,7 +193,7 @@ export class VerbundAnsicht {
           el("div", { className: "knoepfe" },
             el("button", { type: "submit", className: "primary", textContent: "Beitreten", disabled: this.beschaeftigt || !this.verwaltbar }),
             el("button", { type: "button", textContent: "Nochmal suchen", disabled: this.beschaeftigt, onclick: () => void this.tue(() => this.suche()) }),
-            el("button", { type: "button", textContent: "Abbrechen", onclick: () => { this.beitreten = false; this.zeichne(); } }),
+            el("button", { type: "button", textContent: "Abbrechen", onclick: () => { this.beitreten = false; this.vorschlag = null; this.zeichne(); } }),
           ),
         ),
       ),
@@ -189,6 +219,8 @@ export class VerbundAnsicht {
           ? el("div", {},
               el("p", { textContent: "Auf der anderen Station „Verbund“ öffnen, „Einem Verbund beitreten“ wählen und diesen Code eingeben:" }),
               el("p", { className: "code", id: "verbund-anzeige", textContent: this.code.text }),
+              this.code.qr && el("p", { textContent: "Oder dort „QR-Code scannen“. Auf Android geht auch die Kamera-App, sie öffnet Messbar." }),
+              this.code.qr && el("div", { id: "verbund-qr" }, this.code.qr),
               el("p", {
                 className: "hint",
                 textContent: `Gilt noch ${rest} ${rest === 1 ? "Minute" : "Minuten"}, auch für mehrere Stationen.${this.code.port ? ` Port für andere Stationen: ${this.code.port}.` : ""}`,

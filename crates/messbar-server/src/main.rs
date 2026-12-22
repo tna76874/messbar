@@ -47,6 +47,13 @@ enum Command {
         /// (für Stationen ohne Bildschirm, z. B. Raspberry Pi).
         #[arg(long)]
         fernverwaltung: bool,
+        /// Code, den andere Geräte im Netz eingeben müssen, mindestens sechs
+        /// Zeichen (Standard: bei jedem Start ein neuer).
+        #[arg(long, value_name = "CODE", conflicts_with = "ohne_zugangscode")]
+        zugangscode: Option<String>,
+        /// Jeden im Netz ohne Code zulassen.
+        #[arg(long)]
+        ohne_zugangscode: bool,
         /// Keinen Browser öffnen.
         #[arg(long)]
         no_browser: bool,
@@ -120,6 +127,8 @@ async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyh
         station: None,
         verbund_port: messbar_server::mesh::PORT,
         fernverwaltung: false,
+        zugangscode: None,
+        ohne_zugangscode: false,
         no_browser: false,
     }) {
         Command::Serve {
@@ -129,15 +138,22 @@ async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyh
             station,
             verbund_port,
             fernverwaltung,
+            zugangscode,
+            ohne_zugangscode,
             no_browser,
         } => {
-            let addr = messbar_server::serve(
+            let running = messbar_server::serve(
                 registry,
                 messbar_server::Options {
                     listen,
                     web_dir: web,
                     data_dir: daten,
                     remote_admin: fernverwaltung,
+                    code: match zugangscode {
+                        _ if ohne_zugangscode => messbar_server::Code::Off,
+                        Some(c) => messbar_server::Code::Fixed(c),
+                        None => messbar_server::Code::Random,
+                    },
                     mesh: messbar_server::mesh::Options {
                         port: verbund_port,
                         name: station,
@@ -146,17 +162,21 @@ async fn run(command: Option<Command>, registry: messbar_core::Registry) -> anyh
                 },
             )
             .await?;
+            let addr = running.addr;
             let url = if addr.ip().is_unspecified() {
                 format!("http://localhost:{}", addr.port())
             } else {
                 format!("http://{addr}")
             };
             eprintln!("Messbar läuft auf {url}  (Beenden mit Strg+C)");
-            if addr.ip().is_unspecified() {
-                eprintln!(
-                    "Im lokalen Netz erreichbar über die IP-Adresse dieses Rechners, Port {}.",
-                    addr.port()
-                );
+            if !addr.ip().is_loopback() {
+                for a in &running.addresses {
+                    eprintln!("Für andere Geräte im Netz: {a}");
+                }
+                match &running.code {
+                    Some(c) => eprintln!("Zugangscode für andere Geräte: {c}"),
+                    None => eprintln!("Achtung: Jeder im Netz hat ohne Code Zugriff."),
+                }
             }
             if !no_browser {
                 let _ = open::that_detached(&url);

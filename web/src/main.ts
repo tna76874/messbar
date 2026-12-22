@@ -1,4 +1,5 @@
 import "./style.css";
+import { ladeNetz, zeigeZugang } from "./zugang.ts";
 import type { Backend } from "./backend/backend.ts";
 import { BrowserBackend, browserSupport } from "./backend/browser.ts";
 import { detectStation, StationBackend } from "./backend/station.ts";
@@ -15,6 +16,7 @@ import { type Ablage, BrowserAblage, type Eintrag, StationAblage } from "./samml
 import { schreibeMessung, tabelleAus, zeitText } from "./sammlung/messung.ts";
 import { SammlungAnsicht } from "./sammlung/sammlung-ui.ts";
 import { type ChannelInfo, type Connected, type DeviceDescriptor, label, type Verbund } from "./types.ts";
+import { liesEinladung } from "./verbund/qr.ts";
 import { VerbundAnsicht } from "./verbund/verbund-ui.ts";
 
 const state = {
@@ -51,6 +53,8 @@ let verbund: VerbundAnsicht | null = null;
 let vorher: typeof state.ansicht = "messen";
 /** Content last saved: the button then says so instead of saving twice. */
 let gesichert = "";
+/** For other devices that want to join in; only at a reachable station. */
+let netz: HTMLElement | null = null;
 
 function baueSammlung() {
   const station = backend.kind === "station";
@@ -123,6 +127,17 @@ function zeige(ansicht: typeof state.ansicht) {
   if (ansicht === "verbund") void verbund?.lade();
   render();
   window.scrollTo(0, 0);
+}
+
+/** Link of a QR code, handed over in the address by the camera app. */
+function pruefeEinladung() {
+  const m = /^#verbund\?(.+)$/.exec(location.hash);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  const e = liesEinladung(`messbar://verbund?${m[1]}`);
+  if (!e || !verbund) return toast("Diese Einladung lässt sich hier nicht verwenden.");
+  verbund.schlageVor(e);
+  zeige("verbund");
 }
 
 function zeigeVersuch(v: Versuch) {
@@ -201,6 +216,7 @@ function shell() {
       el("aside", {},
         el("section", { className: "panel", id: "device-panel" }),
         el("section", { className: "panel", id: "measure-panel" }),
+        el("section", { className: "panel", id: "netz-panel", hidden: true }),
         el("section", { className: "panel diag", id: "diag-panel" }),
       ),
       el("section", { id: "view" },
@@ -257,6 +273,10 @@ function render() {
 
   renderDevicePanel();
   renderMeasurePanel();
+  if (netz && !netz.isConnected) {
+    $("#netz-panel").replaceChildren(netz);
+    $("#netz-panel").hidden = false;
+  }
   renderDiagPanel();
   renderView();
 }
@@ -611,10 +631,15 @@ function wire(b: Backend) {
 window.addEventListener("resize", () => (dirty = true));
 
 (async () => {
-  backend = (await detectStation()) ? new StationBackend() : new BrowserBackend();
+  const station = await detectStation();
+  if (station === "gesperrt") return zeigeZugang($("#app"));
+  if (station) void ladeNetz().then((n) => { netz = n; render(); });
+  backend = station ? new StationBackend() : new BrowserBackend();
   baueSammlung();
   shell();
   wire(backend);
   render();
+  pruefeEinladung();
+  window.addEventListener("hashchange", pruefeEinladung);
   requestAnimationFrame(frame);
 })();

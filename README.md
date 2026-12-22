@@ -68,8 +68,12 @@ löschen und *Als Datei* weitergeben (`.messbar`, JSON).
   (Windows) oder `messbar serve --daten <ORDNER>`.
 * **Statische Seite:** in der Datenbank des Browsers.
 
-Ist die Station mit `--listen 0.0.0.0:…` im Netz freigegeben, kann jeder im
-selben Netz Gespeichertes sehen, umbenennen und löschen.
+Ist die Station mit `--listen 0.0.0.0:…` im Netz freigegeben, brauchen andere
+Geräte einen **Zugangscode**. Er steht im Startfenster und auf der Seite *Messen*
+unter *Andere Geräte* und gilt bis zum Beenden. Mit `--zugangscode CODE` bleibt er
+immer gleich, `--ohne-zugangscode` schaltet ihn ab. Wer den Code hat, darf alles:
+messen, Gespeichertes ansehen und löschen. Die Verbindung selbst ist nicht
+verschlüsselt (HTTP); wer das Netz abhört, kann auch den Code mitlesen.
 
 ### Mehrere Stationen im Verbund
 
@@ -78,7 +82,8 @@ Mehrere Rechner mit Messbar im selben Netz messen auf Wunsch gemeinsam:
 1. Auf der ersten Station *Verbund → Verbund gründen*. Es erscheint ein
    sechsstelliger Code.
 2. Auf jeder weiteren *Verbund → Einem Verbund beitreten*, Station auswählen,
-   Code eingeben.
+   Code eingeben. Mit Kamera geht es schneller: *QR-Code scannen*, oder auf
+   Android den QR-Code mit der Kamera-App scannen, sie öffnet Messbar.
 
 Danach zeigt jede Station alle Geräte und kann die gemeinsame Messung starten,
 stoppen, speichern und als CSV ausgeben. Eine Hauptstation gibt es nicht: Fällt
@@ -88,8 +93,8 @@ Alles unter *Gespeichert* gleichen die Stationen untereinander ab.
 * **Zugang:** Die Stationen reden verschlüsselt miteinander (TCP-Port 47810,
   Suche über UDP-Port 47810; beide nur offen, solange es einen Verbund gibt). Die
   Firewall muss sie zulassen. Die Oberfläche muss dafür *nicht* im Netz
-  freigegeben sein. Ist sie es doch (`--listen 0.0.0.0:…`), kommt darüber jeder im
-  Netz auch an die Geräte und das Gespeicherte des ganzen Verbunds.
+  freigegeben sein. Ist sie es doch (`--listen 0.0.0.0:…`), kommt jeder mit dem
+  Zugangscode auch an die Geräte und das Gespeicherte des ganzen Verbunds.
 * **Findet die Suche nichts**, blockiert das Netz sie vermutlich: Adresse von Hand
   eingeben. Trennt ein Gäste-WLAN alle Geräte voneinander, geht kein Verbund.
 * **Ausschließen:** „Aus der Liste nehmen“ räumt nur auf. Wer einmal dabei war,

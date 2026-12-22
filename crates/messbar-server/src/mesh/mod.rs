@@ -232,7 +232,7 @@ fn random<const N: usize>() -> [u8; N] {
     b
 }
 
-fn random_hex<const N: usize>() -> String {
+pub(crate) fn random_hex<const N: usize>() -> String {
     hex(&random::<N>())
 }
 
@@ -248,7 +248,7 @@ fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
 }
 
 /// Six decimal digits, all equally likely.
-fn new_code() -> String {
+pub(crate) fn new_code() -> String {
     loop {
         let n = u32::from_le_bytes(random());
         if n < u32::MAX / 1_000_000 * 1_000_000 {
@@ -1154,7 +1154,9 @@ impl Mesh {
             .collect()
     }
 
-    /// Join the group of the station at `addr` (`host` or `host:port`).
+    /// Join the group of the station at `addr` (`host` or `host:port`). A
+    /// station with several addresses: separated by commas, the first one that
+    /// answers counts.
     pub async fn join(&self, addr: &str, code: &str) -> Result<()> {
         let _busy = self.0.busy.lock().await;
         self.check_alone()?;
@@ -1162,18 +1164,22 @@ impl Mesh {
         if code.len() != 6 {
             return Err(config("Der Code hat sechs Ziffern"));
         }
-        let addr = addr.trim();
-        let addr = if addr.contains(':') {
-            addr.to_string()
-        } else {
-            format!("{addr}:{PORT}")
-        };
+        let addrs: Vec<String> = addr
+            .split(',')
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .take(8)
+            .map(|a| match a.contains(':') {
+                true => a.to_string(),
+                false => format!("{a}:{PORT}"),
+            })
+            .collect();
         let (id, name) = {
             let st = self.state();
             (st.id.clone(), st.name.clone())
         };
         let group =
-            tokio::time::timeout(Duration::from_secs(10), peer::join(&addr, &code, id, name))
+            tokio::time::timeout(Duration::from_secs(20), peer::join(&addrs, &code, id, name))
                 .await
                 .map_err(|_| Error::Transport("Die Station antwortet nicht".into()))?
                 .map_err(Error::Transport)?;

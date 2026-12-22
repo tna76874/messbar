@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 # Only the Android build has content; on other targets the library is empty.
 [target.'cfg(target_os = "android")'.dependencies]
 messbar-core.workspace = true
+messbar-proto.workspace = true
 messbar-drivers = { workspace = true }
 messbar-server = { path = "../messbar-server", default-features = false, features = ["embed"] }
 jni = "0.21"

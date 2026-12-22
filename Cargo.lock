@@ -1363,6 +1363,7 @@ dependencies = [
  "jni 0.21.1",
  "messbar-core",
  "messbar-drivers",
+ "messbar-proto",
  "messbar-server",
  "tokio",
  "tracing",

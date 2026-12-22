@@ -346,6 +346,8 @@ async fn managing_only_from_this_computer() {
                 station: a.station.clone(),
                 mesh: a.mesh.clone(),
                 remote_admin,
+                access: None,
+                addresses: Vec::new(),
                 store: None,
             },
             None,

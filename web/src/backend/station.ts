@@ -32,14 +32,15 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   return j as T;
 }
 
-export async function detectStation(): Promise<boolean> {
+/** `null`: no station. `gesperrt`: it asks for the access code first. */
+export async function detectStation(): Promise<"offen" | "gesperrt" | null> {
   try {
     const r = await fetch("api/info", { cache: "no-store" });
-    if (!r.ok) return false;
+    if (!r.ok) return null;
     const j = await r.json();
-    return j.mode === "station";
+    return j.mode !== "station" ? null : j.zugang === false ? "gesperrt" : "offen";
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -60,7 +61,9 @@ export class StationBackend extends Emitter implements Backend {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url);
     ws.onmessage = (m) => this.handle(JSON.parse(m.data) as StationEvent);
-    ws.onclose = () => {
+    ws.onclose = async () => {
+      // Restarted: there is a new access code.
+      if ((await detectStation()) === "gesperrt") return location.reload();
       this.emit({ type: "error", message: "Verbindung zur Station unterbrochen – verbinde neu …" });
       setTimeout(() => this.open(), 2000);
     };

@@ -112,9 +112,41 @@ pub fn find(vendor_id: u16, product_id: u16) -> Option<&'static KnownDevice> {
         .find(|d| (d.vendor_id, d.product_id) == (vendor_id, product_id))
 }
 
+/// Name to show: what the device reports, followed by what it is, or that it
+/// cannot be used yet.
+pub fn label(vendor_id: u16, product_id: u16, reported: Option<&str>) -> String {
+    let reported = reported.map(str::trim).filter(|r| !r.is_empty());
+    let Some(known) = find(vendor_id, product_id) else {
+        return reported.unwrap_or("USB-Gerät").to_string();
+    };
+    let mut name = match reported {
+        // These report type and serial number, more than the catalogue knows.
+        Some(r) if known.protocol == Protocol::Gdx || r == known.name => r.to_string(),
+        Some(r) => format!("{r} – {}", known.name),
+        None => known.name.to_string(),
+    };
+    if known.protocol == Protocol::Unknown {
+        name.push_str(" (noch nicht nutzbar)");
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels() {
+        let v = gdx::USB_VID;
+        assert_eq!(
+            label(v, 1, Some("Kasten")),
+            "Kasten – Mehrkanal-Interface (USB)"
+        );
+        assert_eq!(label(v, 1, Some(" ")), "Mehrkanal-Interface (USB)");
+        assert_eq!(label(v, gdx::USB_PID, Some("T 0815")), "T 0815");
+        assert_eq!(label(v, 6, None), "Spektrometer (noch nicht nutzbar)");
+        assert_eq!(label(0x1234, 1, None), "USB-Gerät");
+    }
 
     #[test]
     fn product_ids_are_unique() {

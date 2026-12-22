@@ -9,7 +9,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use messbar_core::{sim::SimDriver, Registry};
-use messbar_server::{router, AppState, Mesh, Station, Store};
+use messbar_server::{router, Access, AppState, Mesh, Station, Store};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -18,6 +18,10 @@ fn app() -> Router {
 }
 
 fn app_with(store: Option<Arc<Store>>) -> Router {
+    app_full(store, None)
+}
+
+fn app_full(store: Option<Arc<Store>>, access: Option<Arc<Access>>) -> Router {
     let mut registry = Registry::new();
     registry.register(Arc::new(SimDriver));
     let station = Station::new(registry);
@@ -26,6 +30,8 @@ fn app_with(store: Option<Arc<Store>>) -> Router {
             mesh: Mesh::new(station.clone(), store.clone(), Default::default()),
             station,
             remote_admin: false,
+            access,
+            addresses: Vec::new(),
             store,
         },
         None,
@@ -254,4 +260,67 @@ async fn library_round_trip() {
 async fn station_without_folder_says_so() {
     let r = call(&app(), "GET", "/api/library", None).await;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn other_devices_need_the_code() {
+    let app = app_full(
+        None,
+        Some(Arc::new(Access::new(Some("geheim1"), 80).unwrap())),
+    );
+    let ask = |method: &str, path: &str, from: &str, host: &str, cookie: &str, body: &str| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, host)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let from: std::net::SocketAddr = from.parse().unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(from));
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    let (here, there, pi) = ("127.0.0.1:9", "192.168.1.7:9", "pi.local");
+    let ok = StatusCode::OK;
+    let no = StatusCode::UNAUTHORIZED;
+    let get = |from, host, cookie| ask("GET", "/api/status", from, host, cookie, "");
+    assert_eq!(get(here, "localhost", "").await.status(), ok);
+    assert_eq!(get(here, "boese.example", "").await.status(), no);
+    assert_eq!(get(there, pi, "").await.status(), no);
+    assert_eq!(get(there, pi, "messbar_80=falsch").await.status(), no);
+    for (method, path) in [
+        ("GET", "/api/live"),
+        ("GET", "/api/zugang"),
+        ("GET", "/api/library"),
+        ("GET", "/api/export.csv"),
+        ("GET", "/api/trace"),
+        ("GET", "/api/verbund"),
+        ("POST", "/api/start"),
+        ("DELETE", "/api/library/x"),
+    ] {
+        let r = ask(method, path, there, pi, "", "{}").await;
+        assert_eq!(r.status(), no, "{method} {path}");
+    }
+    // Asking whether a code is needed, and the page itself, are open.
+    assert_eq!(
+        ask("GET", "/api/info", there, pi, "", "").await.status(),
+        ok
+    );
+    assert_eq!(ask("GET", "/", there, pi, "", "").await.status(), ok);
+
+    let enter = |code| ask("POST", "/api/zugang", there, pi, "", code);
+    let r = enter(r#"{"code":"falsch1"}"#).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = enter(r#"{"code":"GEHEIM 1"}"#).await;
+    assert_eq!(r.status(), ok);
+    let set = r.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict"));
+    let cookie = format!("a=b; {}", set.split(';').next().unwrap());
+    assert_eq!(get(there, pi, &cookie).await.status(), ok);
 }

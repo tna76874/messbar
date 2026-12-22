@@ -361,14 +361,13 @@ mod usb {
         }
 
         async fn scan(&self, _timeout: Duration) -> Result<Vec<DeviceDescriptor>> {
-            let fallback = catalog::find(USB_VID, cmdlist::USB_PID).map_or("", |d| d.name);
             Ok(bulk::list(USB_VID, cmdlist::USB_PID)
                 .await?
                 .into_iter()
                 .map(|e| DeviceDescriptor {
                     id: format!("{DRIVER_ID}:{}", e.address),
                     driver: DRIVER_ID,
-                    name: e.product.unwrap_or_else(|| fallback.into()),
+                    name: catalog::label(USB_VID, cmdlist::USB_PID, e.product.as_deref()),
                     transport: TransportKind::Usb,
                     rssi: None,
                 })

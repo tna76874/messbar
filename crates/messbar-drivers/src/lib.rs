@@ -22,6 +22,8 @@ pub mod cmdlist;
 pub mod escbus;
 pub mod external;
 pub mod gdx;
+#[cfg(feature = "usb")]
+pub mod known;
 pub mod link;
 pub mod skip8;
 pub mod trace;
@@ -37,6 +39,13 @@ pub mod ldusb;
 #[cfg(feature = "serial")]
 pub mod serial;
 
+/// Answer to every attempt to open a device that is only recognised.
+fn unsupported(name: &str) -> messbar_core::Error {
+    messbar_core::Error::Config(format!(
+        "{name}: Messbar erkennt das Gerät, kann es aber noch nicht auslesen."
+    ))
+}
+
 /// Registry with every driver compiled into this build.
 ///
 /// `with_simulator` adds a simulated device, useful for demos and lessons
@@ -49,6 +58,7 @@ pub fn default_registry(with_simulator: bool) -> Registry {
         r.register(Arc::new(skip8::Skip8UsbDriver));
         r.register(Arc::new(cmdlist::CmdListUsbDriver));
         r.register(Arc::new(escbus::EscBusUsbDriver));
+        r.register(Arc::new(known::KnownUsbDriver));
     }
     #[cfg(feature = "serial")]
     r.register(Arc::new(serial::SerialDriver));

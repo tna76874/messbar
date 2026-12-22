@@ -76,10 +76,15 @@ class UsbHost(private val ctx: Context) {
     }
 
     private fun describe(d: UsbDevice) =
-        "%04x:%04x %s".format(d.vendorId, d.productId, d.productName ?: "ohne Namen")
+        "%04x:%04x %s".format(d.vendorId, d.productId, name(d))
+
+    private fun name(d: UsbDevice) =
+        Native.usbName(d.vendorId, d.productId, d.productName ?: "") ?: "USB-Gerät"
 
     fun consider(device: UsbDevice) {
         if (!Native.isSupportedUsb(device.vendorId, device.productId)) {
+            // Known ones appear in the list all the same, no access needed.
+            attach(device)
             Native.note("USB ${describe(device)}: wird nicht unterstützt")
             return
         }
@@ -94,8 +99,7 @@ class UsbHost(private val ctx: Context) {
     }
 
     private fun attach(device: UsbDevice) {
-        val name = device.productName ?: "USB-Gerät"
-        Native.attach(device.deviceId.toLong(), device.vendorId, device.productId, false, name)
+        Native.attach(device.deviceId.toLong(), device.vendorId, device.productId, false, name(device))
     }
 
     /** Interface with its input and output (HID devices may lack the latter). */

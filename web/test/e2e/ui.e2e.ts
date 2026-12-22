@@ -4,26 +4,28 @@
 //    measure, a second client watching, stop, CSV export, diagnostic file,
 //    disconnect, phone layout.
 // 2. Group: two stations join, measure together and share their library.
-// 3. Static page (web/dist-pages, as on GitHub Pages): direct mode, the
+// 3. Access code: another device in the network has to enter it.
+// 4. Static page (web/dist-pages, as on GitHub Pages): direct mode, the
 //    WebAssembly protocol module of the production build, demo measurement,
 //    CSV and diagnostic file as browser downloads.
 //
 // Screenshots go to the output directory, also on failure.
 //
 //   npx tsx test/e2e/ui.e2e.ts <messbar binary> <chrome binary> <out dir> [part]
-//   Parts (station, verbund, seite) may run at the same time, with an output
+//   Parts (station, verbund, zugang, seite) may run at the same time, with an output
 //   directory each.
 //   (make e2e)
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { readdirSync, readFileSync, mkdirSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { networkInterfaces } from "node:os";
 import { extname, join, resolve } from "node:path";
-import { Chrome, type Page, until } from "./cdp.ts";
+import { Chrome, type Page, sleep, until } from "./cdp.ts";
 
 const [binArg, chromeBin, outArg, teil] = process.argv.slice(2);
-if (!binArg || !chromeBin || !outArg || (teil && !["station", "verbund", "seite"].includes(teil))) {
-  console.error("Aufruf: ui.e2e.ts <messbar> <chrome> <ausgabeordner> [station|verbund|seite]");
+if (!binArg || !chromeBin || !outArg || (teil && !["station", "verbund", "zugang", "seite"].includes(teil))) {
+  console.error("Aufruf: ui.e2e.ts <messbar> <chrome> <ausgabeordner> [station|verbund|zugang|seite]");
   process.exit(2);
 }
 const bin = resolve(binArg);
@@ -36,6 +38,7 @@ const STATION_PORT = 8197;
 const PAGES_PORT = 8198;
 /** Two stations: this port and the next, 10 more for each other. */
 const VERBUND_PORT = 8180;
+const ZUGANG_PORT = 8170;
 const procs: ChildProcess[] = [];
 let chrome: Chrome | undefined;
 process.on("exit", () => {
@@ -374,6 +377,27 @@ async function station() {
 
 // ---------------------------------------------------------------- group
 
+/** What the camera "sees": read by Chromium whenever the camera is opened. */
+const kamerabild = join(out, "kamera.y4m");
+
+/** Film the QR code shown on a page: 640 × 480, grey, code in the middle. */
+async function filmeQr(p: Page) {
+  const grau = await p.eval<string>(`(async () => {
+    const bild = new Image();
+    const svg = document.querySelector("#verbund-qr svg").cloneNode(true);
+    svg.setAttribute("width", "400"); svg.setAttribute("height", "400");
+    bild.src = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+    await bild.decode();
+    const c = document.createElement("canvas"); c.width = 640; c.height = 480;
+    const g = c.getContext("2d"); g.fillStyle = "#888"; g.fillRect(0, 0, 640, 480); g.drawImage(bild, 120, 40, 400, 400);
+    const d = g.getImageData(0, 0, 640, 480).data; let s = "";
+    for (let i = 0; i < d.length; i += 4) s += String.fromCharCode(16 + Math.round(d[i] * 219 / 255));
+    return btoa(s);
+  })()`);
+  const bild = Buffer.concat([Buffer.from("FRAME\n"), Buffer.from(grau, "base64"), Buffer.alloc(640 * 480 / 2, 128)]);
+  writeFileSync(kamerabild, Buffer.concat([Buffer.from("YUV4MPEG2 W640 H480 F10:1 Ip A1:1 C420jpeg\n"), bild, bild]));
+}
+
 async function verbund() {
   console.log("Verbund aus zwei Stationen:");
   const seiten: Page[] = [];
@@ -471,7 +495,75 @@ async function verbund() {
     await a.waitFor("nur noch eine Station", `document.querySelectorAll("#verbund-liste li").length === 1`);
   });
 
+  await step("Einladung aus der Kamera-App erst nach Bestätigung", async () => {
+    await b.eval(`location.hash = "#verbund?adresse=192.0.2.1:1&code=654321&name=Fremd"`);
+    await b.waitFor("Vorschlag", `document.querySelector("#verbund-vorschlag")?.textContent.includes("Fremd")`);
+    const felder = await b.eval<string>(`["#verbund-adresse", "#verbund-code"].map((s) => document.querySelector(s).value).join(" ") + location.hash`);
+    assert(felder === "192.0.2.1:1 654321", felder);
+    await b.click("Abbrechen");
+  });
+
+  await step("Mit dem QR-Code beitreten", async () => {
+    current = a;
+    await a.eval(`[...document.querySelectorAll("#verbund button")].find((b) => ["Neuer Code", "Weitere Station einladen"].includes(b.textContent)).click()`);
+    await a.waitFor("QR-Code", `document.querySelector("#verbund-qr svg") !== null`);
+    await a.screenshot(join(out, "verbund-qr.png"));
+    await sleep(500); // the new code replaces the old picture
+    await filmeQr(a);
+    current = b;
+    await b.click("Einem Verbund beitreten");
+    await b.waitFor("Suche fertig", `[...document.querySelectorAll("#verbund button")].some((k) => k.textContent === "QR-Code scannen" && !k.disabled)`);
+    await b.click("QR-Code scannen");
+    for (const p of seiten) {
+      await p.waitFor("wieder verbunden", `[...document.querySelectorAll("#verbund-liste li:not(.offline)")].length === 2`, 15_000);
+    }
+    assert(await b.eval(`document.querySelector("dialog") === null`), "Kamera noch offen");
+  });
+
   await step("Keine JavaScript-Fehler", () => noErrors(a, b));
+}
+
+// ---------------------------------------------------------------- access code
+
+async function zugang() {
+  const ip = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+  if (!ip) {
+    console.log("Zugangscode: übersprungen, dieser Rechner hat kein Netz.");
+    return;
+  }
+  console.log("Zugangscode für andere Geräte:");
+  const daten = join(out, "zugang");
+  rmSync(daten, { recursive: true, force: true });
+  procs.push(spawn(bin, ["--demo", "serve", "--daten", daten, "--listen", `0.0.0.0:${ZUGANG_PORT}`, "--no-browser", "--zugangscode", "123456"], { stdio: "ignore" }));
+  await until("Station startet", async () => (await fetch(`http://127.0.0.1:${ZUGANG_PORT}/api/info`)).ok);
+  const hier = await chrome!.page(`http://127.0.0.1:${ZUGANG_PORT}/`);
+  // By its network address the same computer counts as another device.
+  const dort = await chrome!.page(`http://${ip}:${ZUGANG_PORT}/`);
+
+  await step("Am Rechner selbst frei, mit Adresse und Code für andere", async () => {
+    current = hier;
+    await hier.waitFor("Anzeige", `document.querySelector("#zugang-anzeige")?.textContent === "123 456"`);
+    assert((await hier.text("#netz-panel")).includes(`http://${ip}:${ZUGANG_PORT}`), "Adresse fehlt");
+    await hier.eval(`document.querySelector("#netz-panel details").open = true`);
+    await hier.screenshot(join(out, "zugang-anzeige.png"));
+  });
+
+  await step("Anderes Gerät braucht den Code", async () => {
+    current = dort;
+    await dort.waitFor("Abfrage", `document.querySelector("#zugangscode") !== null`);
+    const tippe = (code: string) => dort.eval(`(() => { document.querySelector("#zugangscode").value = "${code}"; document.querySelector(".zugang [type=submit]").click(); })()`);
+    await tippe("111111");
+    await dort.waitFor("Ablehnung", `document.querySelector("[role=alert]")?.textContent.includes("stimmt nicht")`);
+    await dort.screenshot(join(out, "zugang-abfrage.png"));
+    await tippe("123 456");
+    await dort.waitFor("Oberfläche", `document.querySelector("#mode")?.textContent.startsWith("Station")`);
+    await dort.click("Geräte suchen");
+    await dort.waitFor("Demo-Gerät", `document.querySelector("ul.devices")?.textContent.includes("Demo-Messgerät")`, 20_000);
+    await dort.click("Demo-Messgerät");
+    for (const p of [hier, dort]) await p.waitFor("verbunden", `document.querySelector(".device strong") !== null`);
+  });
+
+  await step("Keine JavaScript-Fehler", () => noErrors(hier, dort));
 }
 
 // ---------------------------------------------------------------- static page
@@ -553,8 +645,12 @@ async function staticPage() {
 }
 
 try {
-  chrome = await Chrome.launch(chromeBin, out);
-  for (const [name, f] of Object.entries({ station, verbund, seite: staticPage })) if (!teil || teil === name) await f();
+  chrome = await Chrome.launch(chromeBin, out, [
+    "--use-fake-ui-for-media-stream", // camera allowed without asking
+    "--use-fake-device-for-media-stream",
+    `--use-file-for-fake-video-capture=${kamerabild}`,
+  ]);
+  for (const [name, f] of Object.entries({ station, verbund, zugang, seite: staticPage })) if (!teil || teil === name) await f();
 } catch {
   failed = true;
 }

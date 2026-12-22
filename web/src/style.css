@@ -170,3 +170,11 @@ td button { min-width: 0 !important; padding: 0.1rem 0.6rem; margin: 0; }
 .code { font-size: 3rem; font-weight: 700; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; margin: 0.5rem 0; }
 .offline strong { color: var(--fg-muted); }
 button.gewaehlt { border: 2px solid var(--accent); }
+.zugang { max-width: 26rem; margin: 2rem auto; }
+.zugang h1 { margin: 0 0 0.5rem; font-size: 1.6rem; }
+.zugang input { font-size: 1.5rem; letter-spacing: 0.08em; width: 100%; }
+.adresse { font-size: 1.1rem; font-weight: 600; overflow-wrap: anywhere; user-select: all; }
+#verbund-qr svg { width: min(100%, 18rem); height: auto; border-radius: 8px; display: block; }
+.scanner { border: none; border-radius: 12px; padding: 1rem; width: min(92vw, 34rem); background: var(--bg); color: var(--fg); }
+.scanner::backdrop { background: rgb(0 0 0 / 0.6); }
+.scanner video { width: 100%; max-height: 65vh; border-radius: 8px; background: #000; display: block; }

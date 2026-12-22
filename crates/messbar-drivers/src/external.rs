@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use messbar_core::{Device, DeviceDescriptor, Driver, Error, Result, TransportKind};
-use messbar_proto::{cmdlist, escbus, gdx, skip8};
+use messbar_proto::{catalog, cmdlist, escbus, gdx, skip8};
 use tokio::sync::mpsc;
 
 use crate::link::{OpenLink, PacketLink, INCOMING_CAPACITY};
@@ -55,6 +55,8 @@ pub enum Protocol {
     CmdList,
     /// Cascadable modules, USB reports of the given size.
     EscBus { report_len: usize },
+    /// Recognised, but cannot be read yet: only listed.
+    Unsupported,
 }
 
 impl Protocol {
@@ -74,6 +76,13 @@ impl Protocol {
             skip8::USB_PID_MOTION => Some(Self::Skip8Motion),
             _ => None,
         }
+    }
+
+    /// Like [`Self::from_usb`], but also recognises devices that cannot be
+    /// used yet.
+    pub fn recognise(vendor_id: u16, product_id: u16) -> Option<Self> {
+        Self::from_usb(vendor_id, product_id)
+            .or_else(|| catalog::find(vendor_id, product_id).map(|_| Self::Unsupported))
     }
 
     fn transport(self) -> TransportKind {
@@ -177,7 +186,8 @@ impl PacketLink for ExternalLink {
             | Protocol::Skip8Analog
             | Protocol::Skip8Motion
             | Protocol::CmdList
-            | Protocol::EscBus { .. } => {
+            | Protocol::EscBus { .. }
+            | Protocol::Unsupported => {
                 self.bridge.write(self.handle, packet)?;
             }
         }
@@ -233,6 +243,9 @@ impl Driver for ExternalDriver {
             .get(&handle)
             .map(|a| a.protocol)
             .ok_or_else(|| Error::NotFound(d.id.clone()))?;
+        if protocol == Protocol::Unsupported {
+            return Err(crate::unsupported(&d.name));
+        }
 
         let (tx, rx) = mpsc::channel(INCOMING_CAPACITY);
         self.inboxes.lock().unwrap().insert(handle, tx);
@@ -255,6 +268,7 @@ impl Driver for ExternalDriver {
             incoming: rx,
         };
         let dev: Box<dyn Device> = match protocol {
+            Protocol::Unsupported => return Err(crate::unsupported(&d.name)),
             Protocol::GdxUsb | Protocol::GdxBle => {
                 Box::new(crate::gdx::GdxDevice::open(d.clone(), opened).await?)
             }
@@ -305,6 +319,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn recognised_devices_are_listed_but_do_not_open() {
+        let driver = ExternalDriver::new(Arc::new(Host(Mutex::new(Weak::new()))));
+        assert_eq!(Protocol::recognise(0x1234, 1), None);
+        let protocol = Protocol::recognise(gdx::USB_VID, 6).unwrap();
+        driver.attach(1, protocol, catalog::label(gdx::USB_VID, 6, None));
+        let list = driver.scan(Duration::ZERO).await.unwrap();
+        assert_eq!(list[0].name, "Spektrometer (noch nicht nutzbar)");
+        let e = driver.open(&list[0]).await.err().unwrap().to_string();
+        assert!(e.contains("noch nicht auslesen"), "{e}");
     }
 
     /// Interface with text commands behind the bridge of the app.

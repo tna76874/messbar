@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -33,6 +34,8 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var cameraRequest: PermissionRequest? = null
+    private var station = ""
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,6 +46,8 @@ class MainActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        // The camera picture for scanning a QR code starts by itself.
+        web.settings.mediaPlaybackRequiresUserGesture = false
         web.webViewClient = object : WebViewClient() {
             /** Links to other sites (vendors' descriptions) open in the browser. */
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -52,6 +57,24 @@ class MainActivity : Activity() {
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            /** Camera for scanning the QR code of a group; only for the own page. */
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val camera = arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                if (request.origin.host != "127.0.0.1" || !request.resources.contentEquals(camera)) {
+                    request.deny()
+                } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(camera)
+                } else {
+                    cameraRequest?.deny()
+                    cameraRequest = request
+                    requestPermissions(arrayOf(Manifest.permission.CAMERA), ASK_CAMERA)
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (cameraRequest == request) cameraRequest = null
+            }
+
             /** "Datei öffnen" and "Katalog laden". */
             override fun onShowFileChooser(
                 view: WebView,
@@ -83,7 +106,26 @@ class MainActivity : Activity() {
             return
         }
         Bridge.usb.register()
-        web.loadUrl("http://127.0.0.1:$port/")
+        station = "http://127.0.0.1:$port/"
+        web.loadUrl(station + invitation(intent))
+    }
+
+    /** Scanned with the camera app: the page asks before it joins the group. */
+    private fun invitation(intent: Intent): String {
+        val link = intent.data?.takeIf { it.scheme == "messbar" && it.host == "verbund" }
+        return link?.encodedQuery?.let { "#verbund?$it" } ?: ""
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode != ASK_CAMERA) return
+        val request = cameraRequest ?: return
+        cameraRequest = null
+        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+        } else {
+            request.deny()
+        }
     }
 
     @Deprecated("Activity result of the file chooser")
@@ -99,6 +141,8 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val invitation = invitation(intent)
+        if (invitation.isNotEmpty() && station.isNotEmpty()) web.loadUrl(station + invitation)
         // USB_DEVICE_ATTACHED while running
         Bridge.usb.refresh()
     }
@@ -159,5 +203,6 @@ class MainActivity : Activity() {
 
     private companion object {
         const val PICK_FILE = 2
+        const val ASK_CAMERA = 3
     }
 }

@@ -487,12 +487,11 @@ mod usb {
                 .into_iter()
                 .filter_map(|(product_id, path, product)| {
                     kind(product_id)?;
-                    let fallback = catalog::find(skip8::USB_VID, product_id)?.name;
                     Some(DeviceDescriptor {
                         // product id in the address so `open` knows the kind
                         id: format!("{DRIVER_ID}:{product_id:04x}@{path}"),
                         driver: DRIVER_ID,
-                        name: product.unwrap_or_else(|| fallback.into()),
+                        name: catalog::label(skip8::USB_VID, product_id, product.as_deref()),
                         transport: TransportKind::Usb,
                         rssi: None,
                     })
