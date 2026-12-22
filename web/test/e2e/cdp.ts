@@ -93,7 +93,9 @@ export class Chrome {
   }
 
   async page(url: string, viewport = { width: 1280, height: 800, mobile: false }): Promise<Page> {
-    const { targetId } = await this.send("Target.createTarget", { url: "about:blank" });
+    // Own window per page: as a tab in the background, full Chrome (unlike the
+    // headless shell) pauses requestAnimationFrame and nothing is drawn.
+    const { targetId } = await this.send("Target.createTarget", { url: "about:blank", newWindow: true });
     const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
     const page = new Page(this, sessionId);
     await page.send("Runtime.enable");
